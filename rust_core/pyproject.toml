@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "ytcc_core"
+version = "0.2.0"
+description = "Native PyO3 Rust acceleration module for yt-command-center Shorts discovery and editing."
+requires-python = ">=3.10"
+
+[tool.maturin]
+features = ["extension-module"]
+module-name = "ytcc_core"
+manifest-path = "Cargo.toml"
+strip = true

@@ -73,6 +73,8 @@ export interface HealthStatus {
   app: string;
   client_secrets_present: boolean;
   pulsecut_available: boolean;
+  rust_core_available?: boolean;
+  rust_core_mode?: "pyo3" | "stdio" | "python";
 }
 
 export interface PulseCutOpenResult {
@@ -83,7 +85,42 @@ export interface PulseCutOpenResult {
 export type SourceMode = "hashtag" | "search" | "channel_shorts" | "url";
 export type UploadWindow = "24h" | "7d" | "30d" | "90d" | "custom" | "any";
 export type DurationBand = "any_short" | "sweet_spot" | "ultra_short";
-export type LeadSortBy = "velocity" | "outlier_ratio" | "views" | "newest";
+export type LeadSortBy = "clip_score" | "velocity" | "outlier_ratio" | "views" | "newest";
+
+export interface PodcastLibraryItem {
+  name: string;
+  handle: string;
+  canonical_handle: string;
+  host: string;
+  category: string;
+  channel_fit: string;
+  tags: string[];
+}
+
+export interface HashtagPack {
+  id: string;
+  label: string;
+  channel_fit: string;
+  description: string;
+  hashtags: string[];
+}
+
+export interface WatchlistPackItem {
+  id: string;
+  label: string;
+  channel_fit: string;
+  description: string;
+  handles: string[];
+}
+
+export interface DiscoveryLibrary {
+  podcasts: PodcastLibraryItem[];
+  podcast_categories: string[];
+  hashtag_packs: HashtagPack[];
+  watchlist_packs: WatchlistPackItem[];
+  rust_core_active: boolean;
+  rust_core_mode?: "pyo3" | "stdio" | "python";
+}
 
 export interface Lead {
   id: number;
@@ -97,6 +134,9 @@ export interface Lead {
   views: number;
   views_per_day: number;
   outlier_ratio: number;
+  clip_score: number;
+  clip_score_reasons: string[];
+  clip_score_reasons_json?: string;
   duration_sec: number;
   upload_date: string;
   hashtags: string[];

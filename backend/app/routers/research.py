@@ -21,6 +21,7 @@ from app.schemas import (
     ScanJobOut,
     ScanRequest,
 )
+from app.services.discovery_library import get_discovery_library_payload
 from app.services.memory import capture_lead_promotion_memory
 from app.services.research import (
     inspect_single_youtube_url,
@@ -33,9 +34,19 @@ from app.services.research import (
     validate_scan_request,
     validate_youtube_url,
 )
+from app.services.rust_bridge import get_rust_backend_mode, is_rust_core_available
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 UTC = timezone.utc
+
+
+@router.get("/library")
+def get_research_library():
+    """Curated Famous Podcasts, Hashtag Packs, and Watchlist Packs library."""
+    return get_discovery_library_payload(
+        rust_core_active=is_rust_core_available(),
+        rust_core_mode=get_rust_backend_mode(),
+    )
 
 
 def _get_channel(db: Session, channel_id: int) -> Channel:
@@ -98,7 +109,9 @@ def list_leads(
             | OutlierLead.hashtags_json.ilike(needle)
         )
 
-    if sort_by == "outlier_ratio":
+    if sort_by == "clip_score":
+        query = query.order_by(OutlierLead.clip_score.desc(), OutlierLead.views_per_day.desc(), OutlierLead.id.desc())
+    elif sort_by == "outlier_ratio":
         query = query.order_by(OutlierLead.outlier_ratio.desc(), OutlierLead.views_per_day.desc(), OutlierLead.id.desc())
     elif sort_by == "views":
         query = query.order_by(OutlierLead.views.desc(), OutlierLead.id.desc())

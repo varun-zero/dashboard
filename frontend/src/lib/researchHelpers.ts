@@ -187,3 +187,44 @@ export function formatRejectionSummary(rejected: Record<string, number> | null |
   };
   return entries.map(([key, count]) => `${count} ${labels[key] ?? key}`).join(" · ");
 }
+
+export function getClipScoreTone(score: number): "ok" | "signal" | "warn" | "neutral" {
+  if (!Number.isFinite(score) || score <= 0) return "neutral";
+  if (score >= 78) return "ok";
+  if (score >= 60) return "signal";
+  return "warn";
+}
+
+export function formatPodcastCategoryLabel(category: string): string {
+  const map: Record<string, string> = {
+    all: "All",
+    flagship: "Flagship",
+    comedy: "Comedy",
+    business: "Business",
+    science: "Science",
+    ai_tech: "AI & Tech",
+    culture: "Culture",
+    sports: "Sports",
+  };
+  return map[category.toLowerCase()] ?? category;
+}
+
+export function filterPodcastLibrary<T extends { name: string; handle: string; host: string; category: string }>(
+  podcasts: T[],
+  category: string,
+  query: string
+): T[] {
+  const normCat = (category || "all").toLowerCase();
+  const needle = (query || "").trim().toLowerCase();
+  return podcasts.filter((pod) => {
+    if (normCat !== "all" && pod.category.toLowerCase() !== normCat) {
+      return false;
+    }
+    if (!needle) return true;
+    return (
+      pod.name.toLowerCase().includes(needle) ||
+      pod.handle.toLowerCase().includes(needle) ||
+      pod.host.toLowerCase().includes(needle)
+    );
+  });
+}

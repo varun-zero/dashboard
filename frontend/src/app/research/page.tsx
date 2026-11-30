@@ -30,11 +30,14 @@ import { apiFetch } from "@/lib/api";
 import {
   DEFAULT_EXCLUDE_INPUT,
   WATCHLIST_PACKS,
+  filterPodcastLibrary,
   formatCompactNumber,
+  formatPodcastCategoryLabel,
   formatRejectionSummary,
   formatRelativeAge,
   formatVelocity,
   getChannelPreset,
+  getClipScoreTone,
   isSafeHttpUrl,
   mergeChipInput,
   parseCommaTerms,
@@ -58,6 +61,7 @@ import {
 import type {
   ActionResult,
   Channel,
+  DiscoveryLibrary,
   DurationBand,
   Lead,
   LeadSortBy,
@@ -109,15 +113,20 @@ export default function ResearchPage() {
   const [minViews, setMinViews] = useState("50000");
   const [minRatio, setMinRatio] = useState("2.0");
   const [durationBand, setDurationBand] = useState<DurationBand>("sweet_spot");
-  const [scanSortBy, setScanSortBy] = useState<LeadSortBy>("velocity");
+  const [scanSortBy, setScanSortBy] = useState<LeadSortBy>("clip_score");
   const [shortsOnly, setShortsOnly] = useState(true);
   const [englishOnly, setEnglishOnly] = useState(true);
   const [excludeInput, setExcludeInput] = useState(DEFAULT_EXCLUDE_INPUT);
   const [maxResults, setMaxResults] = useState("15");
 
+  // Curated Discovery Library (famous podcasts & hashtag packs)
+  const [library, setLibrary] = useState<DiscoveryLibrary | null>(null);
+  const [podcastCategory, setPodcastCategory] = useState<string>("all");
+  const [podcastFilter, setPodcastFilter] = useState<string>("");
+
   // Table filters
   const [statusFilter, setStatusFilter] = useState("");
-  const [tableSortBy, setTableSortBy] = useState<LeadSortBy>("velocity");
+  const [tableSortBy, setTableSortBy] = useState<LeadSortBy>("clip_score");
   const [tableShortsOnly, setTableShortsOnly] = useState(false);
 
   // Background scan job state
@@ -143,6 +152,36 @@ export default function ResearchPage() {
   );
 
   const channelPreset = useMemo(() => getChannelPreset(activeChannel), [activeChannel]);
+
+  const applyChannelPreset = useCallback((channel: Channel | null) => {
+    const preset = getChannelPreset(channel);
+    setHashtagChips(preset.hashtags.slice(0, 2));
+    setHandleChips(preset.handles);
+    setExcludeInput(preset.defaultExcludeTerms.join(", "));
+  }, []);
+
+  const hashtagChipSet = useMemo(() => new Set(hashtagChips), [hashtagChips]);
+  const handleChipSet = useMemo(
+    () => new Set(handleChips.map((item) => item.toLowerCase())),
+    [handleChips]
+  );
+
+  const filteredPodcasts = useMemo(
+    () => filterPodcastLibrary(library?.podcasts ?? [], podcastCategory, podcastFilter),
+    [library, podcastCategory, podcastFilter]
+  );
+
+  const activeWatchlistPacks = useMemo(
+    () =>
+      library?.watchlist_packs?.length
+        ? library.watchlist_packs
+        : WATCHLIST_PACKS.map((p) => ({
+            ...p,
+            channel_fit: p.id,
+            description: "",
+          })),
+    [library]
+  );
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -200,22 +239,23 @@ export default function ResearchPage() {
     const init = async () => {
       setLoading(true);
       try {
-        const chans = await apiFetch<Channel[]>("/api/channels", { timeoutMs: 10000 });
+        const [chans, lib] = await Promise.all([
+          apiFetch<Channel[]>("/api/channels", { timeoutMs: 10000 }),
+          apiFetch<DiscoveryLibrary>("/api/research/library", { timeoutMs: 8000 }).catch(() => null),
+        ]);
         if (cancelled) return;
         setChannels(chans);
+        if (lib) setLibrary(lib);
         const initialChannel = chans[0] ?? null;
         const initialId = initialChannel?.id ?? null;
         setChannelId(initialId);
         if (initialChannel) {
-          const preset = getChannelPreset(initialChannel);
-          setHashtagChips(preset.hashtags.slice(0, 2));
-          setHandleChips(preset.handles);
-          setExcludeInput(preset.defaultExcludeTerms.join(", "));
+          applyChannelPreset(initialChannel);
         }
         const initialLeads = await loadLeads({
           channel: initialId,
           status: "",
-          sortBy: "velocity",
+          sortBy: "clip_score",
           onlyShorts: false,
         });
         if (cancelled) return;
@@ -237,10 +277,7 @@ export default function ResearchPage() {
   const onChannelChange = (nextId: number) => {
     setChannelId(nextId);
     const nextChannel = channels.find((item) => item.id === nextId) ?? null;
-    const preset = getChannelPreset(nextChannel);
-    setHashtagChips(preset.hashtags.slice(0, 2));
-    setHandleChips(preset.handles);
-    setExcludeInput(preset.defaultExcludeTerms.join(", "));
+    applyChannelPreset(nextChannel);
     setSelected(null);
     void refresh({ channel: nextId });
   };
@@ -427,21 +464,21 @@ export default function ResearchPage() {
   const dismissOldAndNonShorts = () => {
     if (!channelId) return;
     void runAction(
-      async () => {
-        const nonShorts = await apiFetch<ActionResult>("/api/research/leads/bulk-dismiss", {
+      () =>
+        apiFetch<ActionResult>("/api/research/leads/bulk-dismiss", {
           method: "POST",
-          body: JSON.stringify({ channel_id: channelId, non_shorts_only: true }),
-        });
-        const oldLeads = await apiFetch<ActionResult>("/api/research/leads/bulk-dismiss", {
-          method: "POST",
-          body: JSON.stringify({ channel_id: channelId, older_than_days: 90 }),
-        });
-        return (nonShorts.count ?? 0) + (oldLeads.count ?? 0);
-      },
-      (total) =>
-        total > 0
+          body: JSON.stringify({
+            channel_id: channelId,
+            non_shorts_only: true,
+            older_than_days: 90,
+          }),
+        }),
+      (result) => {
+        const total = result.count ?? 0;
+        return total > 0
           ? `Dismissed ${total} old (>90d) or non-Short lead${total === 1 ? "" : "s"}.`
-          : "No old (>90d) or non-Short leads to dismiss."
+          : "No old (>90d) or non-Short leads to dismiss.";
+      }
     );
   };
 
@@ -481,11 +518,15 @@ export default function ResearchPage() {
     return activeJob.stage === "discovering" ? 18 : 10;
   }, [activeJob]);
 
-  const newLeadCount = useMemo(() => leads.filter((l) => l.status === "new").length, [leads]);
-  const dismissedLeadCount = useMemo(
-    () => leads.filter((l) => l.status === "dismissed").length,
-    [leads]
-  );
+  const { newLeadCount, dismissedLeadCount } = useMemo(() => {
+    let nextNew = 0;
+    let nextDismissed = 0;
+    for (const lead of leads) {
+      if (lead.status === "new") nextNew += 1;
+      else if (lead.status === "dismissed") nextDismissed += 1;
+    }
+    return { newLeadCount: nextNew, dismissedLeadCount: nextDismissed };
+  }, [leads]);
 
   return (
     <>
@@ -626,10 +667,10 @@ export default function ResearchPage() {
 
                   <HStack wrap="wrap" align="center" gap={2}>
                     <Text type="supporting" color="secondary">
-                      Presets:
+                      Quick tags:
                     </Text>
                     {channelPreset.hashtags.map((tag) => {
-                      const alreadyAdded = hashtagChips.includes(tag);
+                      const alreadyAdded = hashtagChipSet.has(tag);
                       return (
                         <Token
                           key={tag}
@@ -646,6 +687,60 @@ export default function ResearchPage() {
                       );
                     })}
                   </HStack>
+
+                  {library && library.hashtag_packs.length > 0 && (
+                    <div className="rounded-element border border-hairline bg-subtle/60 p-3">
+                      <VStack gap={3}>
+                        <HStack justify="between" align="center" wrap="wrap" gap={2}>
+                          <Text type="supporting" weight="medium" color="secondary">
+                            Curated Hashtag Library ({library.hashtag_packs.length} packs)
+                          </Text>
+                          <Text type="supporting" color="secondary">
+                            Click a pack to load all tags or toggle individual hashtags
+                          </Text>
+                        </HStack>
+                        <div className="grid gap-2.5 md:grid-cols-2">
+                          {library.hashtag_packs.map((pack) => (
+                            <div
+                              key={pack.id}
+                              className="rounded-inner border border-hairline bg-surface p-2.5"
+                            >
+                              <HStack justify="between" align="center" gap={2} className="mb-1.5">
+                                <Text type="supporting" weight="medium" maxLines={1}>
+                                  {pack.label}
+                                </Text>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  label="Load pack"
+                                  onClick={() => setHashtagChips(pack.hashtags)}
+                                />
+                              </HStack>
+                              <div className="flex flex-wrap gap-1.5">
+                                {pack.hashtags.map((tag) => {
+                                  const active = hashtagChipSet.has(tag);
+                                  return (
+                                    <Token
+                                      key={`${pack.id}-${tag}`}
+                                      label={`#${tag}`}
+                                      size="sm"
+                                      color={active ? "orange" : "default"}
+                                      icon={!active ? <Plus size={11} /> : undefined}
+                                      onClick={() =>
+                                        setHashtagChips((prev) =>
+                                          active ? prev.filter((t) => t !== tag) : [...prev, tag]
+                                        )
+                                      }
+                                    />
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </VStack>
+                    </div>
+                  )}
                 </VStack>
               )}
 
@@ -691,12 +786,12 @@ export default function ResearchPage() {
                       </Text>
                     </VStack>
                     <HStack gap={1.5} align="center" wrap="wrap">
-                      {WATCHLIST_PACKS.map((pack) => (
+                      {activeWatchlistPacks.map((pack) => (
                         <Button
                           key={pack.id}
                           size="sm"
                           variant={
-                            pack.id === (activeChannel?.slug || "").toLowerCase()
+                            pack.channel_fit === (activeChannel?.slug || "").toLowerCase()
                               ? "secondary"
                               : "ghost"
                           }
@@ -750,32 +845,84 @@ export default function ResearchPage() {
                     />
                   </div>
 
-                  <HStack wrap="wrap" align="center" gap={2}>
-                    <Text type="supporting" color="secondary">
-                      {channelPreset.packName}:
-                    </Text>
-                    {channelPreset.handles.map((handle) => {
-                      const alreadyAdded = handleChips.some(
-                        (item) => item.toLowerCase() === handle.toLowerCase()
-                      );
-                      return (
-                        <Token
-                          key={handle}
-                          label={handle}
-                          size="sm"
-                          color={alreadyAdded ? "orange" : "default"}
-                          icon={!alreadyAdded ? <Plus size={11} /> : undefined}
-                          onClick={() =>
-                            setHandleChips((prev) =>
-                              alreadyAdded
-                                ? prev.filter((h) => h.toLowerCase() !== handle.toLowerCase())
-                                : [...prev, handle]
-                            )
-                          }
-                        />
-                      );
-                    })}
-                  </HStack>
+                  {library && library.podcasts.length > 0 ? (
+                    <div className="rounded-element border border-hairline bg-subtle/60 p-3">
+                      <VStack gap={3}>
+                        <HStack justify="between" align="center" wrap="wrap" gap={2}>
+                          <HStack align="center" gap={1.5} wrap="wrap">
+                            <Text type="supporting" weight="medium" color="secondary">
+                              Famous Podcasts Library ({filteredPodcasts.length}/{library.podcasts.length})
+                            </Text>
+                            {["all", ...(library.podcast_categories ?? [])].map((cat) => (
+                              <Token
+                                key={cat}
+                                label={formatPodcastCategoryLabel(cat)}
+                                size="sm"
+                                color={podcastCategory === cat ? "orange" : "default"}
+                                onClick={() => setPodcastCategory(cat)}
+                              />
+                            ))}
+                          </HStack>
+                          <Input
+                            value={podcastFilter}
+                            onChange={(e) => setPodcastFilter(e.target.value)}
+                            aria-label="Filter famous podcasts"
+                            placeholder="Filter podcast or host..."
+                            className="h-7 w-48 text-[12px]"
+                          />
+                        </HStack>
+
+                        <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                          {filteredPodcasts.map((pod) => {
+                            const alreadyAdded = handleChipSet.has(pod.handle.toLowerCase());
+                            return (
+                              <Token
+                                key={pod.handle}
+                                label={`${pod.name} · ${pod.handle}`}
+                                size="sm"
+                                color={alreadyAdded ? "orange" : "default"}
+                                icon={!alreadyAdded ? <Plus size={11} /> : undefined}
+                                onClick={() =>
+                                  setHandleChips((prev) =>
+                                    alreadyAdded
+                                      ? prev.filter(
+                                          (h) => h.toLowerCase() !== pod.handle.toLowerCase()
+                                        )
+                                      : [...prev, pod.handle]
+                                  )
+                                }
+                              />
+                            );
+                          })}
+                        </div>
+                      </VStack>
+                    </div>
+                  ) : (
+                    <HStack wrap="wrap" align="center" gap={2}>
+                      <Text type="supporting" color="secondary">
+                        {channelPreset.packName}:
+                      </Text>
+                      {channelPreset.handles.map((handle) => {
+                        const alreadyAdded = handleChipSet.has(handle.toLowerCase());
+                        return (
+                          <Token
+                            key={handle}
+                            label={handle}
+                            size="sm"
+                            color={alreadyAdded ? "orange" : "default"}
+                            icon={!alreadyAdded ? <Plus size={11} /> : undefined}
+                            onClick={() =>
+                              setHandleChips((prev) =>
+                                alreadyAdded
+                                  ? prev.filter((h) => h.toLowerCase() !== handle.toLowerCase())
+                                  : [...prev, handle]
+                              )
+                            }
+                          />
+                        );
+                      })}
+                    </HStack>
+                  )}
                 </VStack>
               )}
 
@@ -884,6 +1031,7 @@ export default function ResearchPage() {
                           value={scanSortBy}
                           onChange={(e) => setScanSortBy(e.target.value as LeadSortBy)}
                         >
+                          <option value="clip_score">Perfect Clip Score (0-100)</option>
                           <option value="velocity">Velocity (Views / Day)</option>
                           <option value="outlier_ratio">Outlier Ratio (x)</option>
                           <option value="views">Total Views</option>
@@ -1023,8 +1171,9 @@ export default function ResearchPage() {
                       setTableSortBy(next);
                       void refresh({ sortBy: next });
                     }}
-                    className="h-8 w-32 shrink-0 text-[12px]"
+                    className="h-8 w-36 shrink-0 text-[12px]"
                   >
+                    <option value="clip_score">Perfect Score</option>
                     <option value="velocity">Velocity /d</option>
                     <option value="outlier_ratio">Ratio (x)</option>
                     <option value="views">Views</option>
@@ -1089,17 +1238,18 @@ export default function ResearchPage() {
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1080px] table-fixed border-collapse text-left">
+                <table className="w-full min-w-[1120px] table-fixed border-collapse text-left">
                   <colgroup>
-                    <col className="w-[29%]" />
-                    <col className="w-[12%]" />
+                    <col className="w-[26%]" />
+                    <col className="w-[11%]" />
                     <col className="w-[7%]" />
                     <col className="w-[8%]" />
                     <col className="w-[6%]" />
-                    <col className="w-[7%]" />
+                    <col className="w-[6%]" />
+                    <col className="w-[6%]" />
                     <col className="w-[5%]" />
                     <col className="w-[7%]" />
-                    <col className="w-[19%]" />
+                    <col className="w-[18%]" />
                   </colgroup>
                   <thead>
                     <tr className="border-b border-hairline bg-subtle text-[12px] font-medium text-secondary">
@@ -1108,6 +1258,7 @@ export default function ResearchPage() {
                       <th className="px-2.5 py-2.5 text-right">Views</th>
                       <th className="px-2.5 py-2.5 text-right">Velocity</th>
                       <th className="px-2.5 py-2.5 text-right">Ratio</th>
+                      <th className="px-2.5 py-2.5 text-right">Score</th>
                       <th className="px-2.5 py-2.5 text-right">Age</th>
                       <th className="px-2.5 py-2.5 text-right">Len</th>
                       <th className="px-2.5 py-2.5">Status</th>
@@ -1246,6 +1397,24 @@ export default function ResearchPage() {
                           {/* RATIO */}
                           <td className="px-2.5 py-2.5 text-right align-middle">
                             <Num className="text-signal">{lead.outlier_ratio.toFixed(1)}x</Num>
+                          </td>
+
+                          {/* SCORE */}
+                          <td
+                            className="px-2.5 py-2.5 text-right align-middle"
+                            title={
+                              lead.clip_score_reasons?.length
+                                ? lead.clip_score_reasons.join(" · ")
+                                : "Perfect Clip Score (0-100)"
+                            }
+                          >
+                            {lead.clip_score > 0 ? (
+                              <Badge tone={getClipScoreTone(lead.clip_score)}>
+                                {Math.round(lead.clip_score)}
+                              </Badge>
+                            ) : (
+                              <Num className="text-secondary">--</Num>
+                            )}
                           </td>
 
                           {/* AGE */}
@@ -1407,6 +1576,11 @@ export default function ResearchPage() {
                       {formatVelocity(hoveredThumb.views_per_day)}
                     </Num>
                     <Num className="text-signal">{hoveredThumb.outlier_ratio.toFixed(1)}x</Num>
+                    {hoveredThumb.clip_score > 0 && (
+                      <Badge tone={getClipScoreTone(hoveredThumb.clip_score)}>
+                        {Math.round(hoveredThumb.clip_score)}/100
+                      </Badge>
+                    )}
                     <span className={hoveredThumb.is_short ? "text-ok" : "text-warn"}>
                       {hoveredThumb.is_short ? "9:16" : "16:9"}
                     </span>

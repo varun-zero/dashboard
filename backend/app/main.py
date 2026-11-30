@@ -15,6 +15,7 @@ from app.database import SessionLocal, get_quota_row, run_migrations
 from app.routers import analytics, campaigns, channels, memory, queue, research
 from app.routers.queue import publish_due_scheduled_clips
 from app.services import youtube_auth
+from app.services.rust_bridge import get_rust_backend_mode, is_rust_core_available
 
 
 def _ensure_daily_quota_row() -> None:
@@ -121,6 +122,8 @@ async def health():
         "app": settings.APP_NAME,
         "client_secrets_present": settings.CLIENT_SECRETS_FILE.exists(),
         "pulsecut_available": _pulsecut_available(),
+        "rust_core_available": is_rust_core_available(),
+        "rust_core_mode": get_rust_backend_mode(),
     }
 
 

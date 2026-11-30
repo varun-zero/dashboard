@@ -57,6 +57,8 @@ OUTLIER_LEAD_ADDITIVE_COLUMNS: list[tuple[str, str]] = [
     ("is_short", "BOOLEAN NOT NULL DEFAULT 1"),
     ("width", "INTEGER NOT NULL DEFAULT 0"),
     ("height", "INTEGER NOT NULL DEFAULT 0"),
+    ("clip_score", "FLOAT NOT NULL DEFAULT 0.0"),
+    ("clip_score_reasons_json", "TEXT NOT NULL DEFAULT '[]'"),
 ]
 
 CLIPS_QUEUE_ADDITIVE_COLUMNS: list[tuple[str, str]] = [
@@ -77,6 +79,7 @@ SQLITE_INDEX_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS ix_outlier_leads_channel_id ON outlier_leads (channel_id);",
     "CREATE INDEX IF NOT EXISTS ix_outlier_leads_status ON outlier_leads (status);",
     "CREATE INDEX IF NOT EXISTS ix_outlier_leads_views_per_day ON outlier_leads (views_per_day);",
+    "CREATE INDEX IF NOT EXISTS ix_outlier_leads_clip_score ON outlier_leads (clip_score DESC);",
     "CREATE INDEX IF NOT EXISTS ix_outlier_leads_channel_status ON outlier_leads (channel_id, status);",
     "CREATE INDEX IF NOT EXISTS ix_clips_queue_channel_status ON clips_queue (channel_id, status);",
     "CREATE INDEX IF NOT EXISTS ix_clips_queue_channel_postmortem ON clips_queue (channel_id, postmortem_status);",

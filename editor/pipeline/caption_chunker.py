@@ -1,6 +1,7 @@
 """Caption chunker with No Hanging Connectors Rule and reading-speed guard."""
 from __future__ import annotations
 
+from collections import deque
 import re
 from typing import Any, Sequence
 
@@ -26,6 +27,20 @@ HANGING_CONNECTORS: frozenset[str] = frozenset({
 
 PHRASE_GAP_SEC = 0.65
 SENTENCE_END_RE = re.compile(r"[.!?]+[\"')\]]*$")
+
+
+def _try_rust_chunk_captions(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+    try:
+        from backend.app.services.rust_bridge import call_rust
+    except ImportError:
+        try:
+            from app.services.rust_bridge import call_rust  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    res = call_rust("chunk_captions", payload)
+    if isinstance(res, dict) and isinstance(res.get("chunks"), list):
+        return res["chunks"]
+    return None
 
 
 def _clean_token(word: str) -> str:
@@ -75,9 +90,10 @@ def chunk_captions(
     Rules enforced:
     1. 2-4 words per chunk (default target 3, capped at max_words=4 unless pulling a
        short word resolves a hanging connector within max_pull_chars).
-    2. No Hanging Connectors: never end a chunk on a connector word when a next word
-       exists in the same phrase. Either pull the next short word if total chars <= 22,
-       or push the dangling connector onto the next chunk.
+    2. No Hanging Connectors with zero spoken-word loss: never end a chunk on a
+       connector word when a next word exists in the same phrase. Either pull the next
+       short word if total chars <= 22, or push the dangling connector onto `pending`
+       so the very next chunk opens with it.
     3. Reading-speed & hold guard: each chunk holds >= 0.45s and enforces <= 3.5 words/sec
        by extending display end up to the next chunk's start where space allows.
     """
@@ -86,45 +102,74 @@ def chunk_captions(
     if not normalized:
         return []
 
+    rust_chunks = _try_rust_chunk_captions(
+        {
+            "words": normalized,
+            "target_words": target_words,
+            "max_words": max_words,
+            "min_hold_sec": min_hold_sec,
+            "max_wps": max_wps,
+            "max_pull_chars": max_pull_chars,
+        }
+    )
+    if rust_chunks is not None:
+        return rust_chunks
+
     raw_groups: list[list[dict[str, Any]]] = []
+    pending: deque[dict[str, Any]] = deque()
     i = 0
     total = len(normalized)
+    step_target = max(2, min(target_words, max_words))
 
-    while i < total:
-        # Take up to target_words (clamped to [2, max_words]) stopping on phrase boundary.
-        step_target = max(2, min(target_words, max_words))
+    while i < total or pending:
         group: list[dict[str, Any]] = []
-        while i < total and len(group) < step_target:
-            curr = normalized[i]
-            nxt = normalized[i + 1] if i + 1 < total else None
-            group.append(curr)
-            i += 1
-            if _ends_phrase(curr, nxt):
+        while len(group) < step_target:
+            if pending:
+                curr = pending.popleft()
+                nxt = pending[0] if pending else (normalized[i] if i < total else None)
+                group.append(curr)
+                if _ends_phrase(curr, nxt):
+                    break
+            elif i < total:
+                curr = normalized[i]
+                i += 1
+                nxt = normalized[i] if i < total else None
+                group.append(curr)
+                if _ends_phrase(curr, nxt):
+                    break
+            else:
                 break
 
-        # Enforce No Hanging Connectors whenever a next word exists in the same phrase.
-        while group and i < total:
+        # Enforce No Hanging Connectors without ever deleting a spoken word.
+        while group:
             last = group[-1]
-            nxt = normalized[i]
-            if _ends_phrase(last, nxt) or not _is_connector(last["word"]):
+            nxt = pending[0] if pending else (normalized[i] if i < total else None)
+            if nxt is None or _ends_phrase(last, nxt) or not _is_connector(last["word"]):
                 break
 
             candidate_text = _chunk_text(group + [nxt])
             if len(group) < max_words and len(candidate_text) <= max_pull_chars:
-                # Pull the next short word into this chunk.
-                group.append(nxt)
-                i += 1
-                if _ends_phrase(nxt, normalized[i] if i < total else None):
+                if pending:
+                    pulled = pending.popleft()
+                else:
+                    pulled = normalized[i]
+                    i += 1
+                after = pending[0] if pending else (normalized[i] if i < total else None)
+                group.append(pulled)
+                if _ends_phrase(pulled, after):
                     break
             elif len(group) > 1:
-                # Drop the trailing connector from this chunk but never rewind
-                # the cursor: rewinding re-reads the same token forever.
-                group.pop()
+                # Push the trailing connector onto pending so the next chunk starts with it.
+                pending.appendleft(group.pop())
                 break
             else:
-                # Single-word connector: pull the next word so the connector is never orphaned.
-                group.append(nxt)
-                i += 1
+                # Single-word connector: pull the next word so it is never orphaned.
+                if pending:
+                    pulled = pending.popleft()
+                else:
+                    pulled = normalized[i]
+                    i += 1
+                group.append(pulled)
                 break
 
         if group:

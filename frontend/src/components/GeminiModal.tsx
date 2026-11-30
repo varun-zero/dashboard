@@ -146,14 +146,14 @@ export default function GeminiModal({
             />
           </VStack>
 
-          {clip.contact_sheet_url ? (
+          {clip.contact_sheet_url || mp4Url ? (
             <Card variant="muted" padding={3} elevation="none">
               <VStack gap={2}>
-                <HStack justify="between" align="center">
+                <HStack justify="between" align="center" wrap="wrap" gap={2}>
                   <Text type="supporting" weight="medium" color="secondary">
-                    Visual QC contact sheet
+                    {clip.contact_sheet_url ? "Visual QC files" : "Rendered Short (.mp4)"}
                   </Text>
-                  <HStack gap={2}>
+                  <HStack gap={2} wrap="wrap">
                     {mp4Url ? (
                       <a
                         href={mp4Url}
@@ -163,21 +163,25 @@ export default function GeminiModal({
                         <Download size={14} /> Download MP4
                       </a>
                     ) : null}
-                    <a
-                      href={`${API_BASE}${clip.contact_sheet_url}`}
-                      download
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-hairline bg-surface px-3 text-[11px] font-medium text-ink hover:bg-hover"
-                    >
-                      <Download size={14} /> Download Contact Sheet
-                    </a>
+                    {clip.contact_sheet_url ? (
+                      <a
+                        href={`${API_BASE}${clip.contact_sheet_url}`}
+                        download
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-hairline bg-surface px-3 text-[11px] font-medium text-ink hover:bg-hover"
+                      >
+                        <Download size={14} /> Download Contact Sheet
+                      </a>
+                    ) : null}
                   </HStack>
                 </HStack>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={`${API_BASE}${clip.contact_sheet_url}`}
-                  alt="Contact sheet"
-                  className="max-h-52 w-full rounded-inner border border-hairline object-contain"
-                />
+                {clip.contact_sheet_url ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={`${API_BASE}${clip.contact_sheet_url}`}
+                    alt="Contact sheet"
+                    className="max-h-52 w-full rounded-inner border border-hairline object-contain"
+                  />
+                ) : null}
               </VStack>
             </Card>
           ) : null}
@@ -190,7 +194,7 @@ export default function GeminiModal({
               value={reply}
               onChange={(e) => setReply(e.target.value)}
               placeholder={
-                "SCORE: 9\nORIGINALITY: HIGH\nVISUAL_QC: PASS\nVERDICT: APPROVED\nTITLE: ...\nTAGS: ...\nNOTES: ..."
+                "SCORE: 9\nORIGINALITY: PASS\nVISUAL_QC: PASS\nVERDICT: APPROVED\nTITLE: ...\nTAGS: ...\nNOTES: ..."
               }
               className="h-36 font-mono text-[12px]"
             />

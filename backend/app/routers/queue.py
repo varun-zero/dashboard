@@ -99,23 +99,33 @@ def format_lead_packet_notes(lead: OutlierLead | None) -> str:
     return "\n".join(lines)
 
 
+def _infer_lead_id_from_stem(stem: str, channel_slug: str) -> tuple[int | None, bool]:
+    """Parse <channel_slug>_<lead_id>[_vX] stems into (lead_id, is_variant)."""
+    if not stem or not channel_slug:
+        return None, False
+    match = re.match(
+        rf"^{re.escape(channel_slug)}_(\d+)(?:_(v[A-Za-z0-9]+))?$",
+        stem,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None, False
+    return int(match.group(1)), bool(match.group(2))
+
+
 def resolve_packet_lead(db: Session, clip: ClipQueue, channel_slug: str) -> OutlierLead | None:
-    """Resolve the real lead for a locally attached <slug>_<lead_id>.mp4."""
+    """Resolve the real lead for a locally attached <slug>_<lead_id>[_vX].mp4."""
     if clip.lead_id is not None:
         return db.get(OutlierLead, clip.lead_id)
     if not clip.local_file_path:
         return None
-    stem = Path(clip.local_file_path).stem
-    prefix = f"{channel_slug}_"
-    if not stem.startswith(prefix):
-        return None
-    raw_id = stem[len(prefix):]
-    if not raw_id.isdigit():
+    lead_id, _is_variant = _infer_lead_id_from_stem(Path(clip.local_file_path).stem, channel_slug)
+    if lead_id is None:
         return None
     return db.scalar(
         select(OutlierLead).where(
             OutlierLead.channel_id == clip.channel_id,
-            OutlierLead.id == int(raw_id),
+            OutlierLead.id == lead_id,
         )
     )
 
@@ -439,17 +449,90 @@ def _safe_path_in_ready(file_name: str) -> Path:
 
 
 def _create_clip_from_path(db: Session, channel_id: int, file_path: Path, lead_id: int | None = None) -> ClipQueue:
-    _get_channel(db, channel_id)
-    if lead_id is not None and db.get(OutlierLead, lead_id) is None:
-        raise HTTPException(status_code=404, detail="Linked lead not found")
+    channel = _get_channel(db, channel_id)
+    inferred_lead_id, is_variant = _infer_lead_id_from_stem(file_path.stem, channel.slug)
+
+    resolved_lead_id = lead_id
+    if resolved_lead_id is not None:
+        if db.get(OutlierLead, resolved_lead_id) is None:
+            raise HTTPException(status_code=404, detail="Linked lead not found")
+    elif inferred_lead_id is not None:
+        matched_lead = db.scalar(
+            select(OutlierLead).where(
+                OutlierLead.channel_id == channel_id,
+                OutlierLead.id == inferred_lead_id,
+            )
+        )
+        if matched_lead is not None:
+            resolved_lead_id = matched_lead.id
+
+    edit_spec = _resolve_edit_spec(str(file_path), channel.slug)
+    spec_engine = str(edit_spec.get("engine") or "")[:24] if edit_spec else ""
+    spec_hook_shape = str(edit_spec.get("hook_shape") or "")[:160] if edit_spec else ""
+
+    parent_clip_id: int | None = None
+    if resolved_lead_id is not None:
+        existing_rows = db.scalars(
+            select(ClipQueue)
+            .where(
+                ClipQueue.channel_id == channel_id,
+                ClipQueue.lead_id == resolved_lead_id,
+            )
+            .order_by(ClipQueue.id.desc())
+        ).all()
+
+        # First priority: reuse any promoted row waiting for a local MP4 file (avoids Promote vs Attach duplicates).
+        unattached = next(
+            (row for row in existing_rows if not row.local_file_path and row.status != "published"),
+            None,
+        )
+        # Second priority (non-variant re-attach): update an existing non-published row for the same lead/stem.
+        same_lead_active = (
+            next(
+                (
+                    row
+                    for row in existing_rows
+                    if row.status != "published"
+                    and (
+                        not row.local_file_path
+                        or Path(row.local_file_path).stem.casefold() == file_path.stem.casefold()
+                    )
+                ),
+                None,
+            )
+            if not is_variant
+            else None
+        )
+        target = unattached if not is_variant else None
+        if target is None:
+            target = same_lead_active
+
+        if target is not None:
+            target.local_file_path = str(file_path)
+            if spec_engine and not target.engine_used:
+                target.engine_used = spec_engine
+            if spec_hook_shape and not target.hook_shape:
+                target.hook_shape = spec_hook_shape
+            if target.status == "draft":
+                target.status = "ready_for_gemini"
+            db.commit()
+            db.refresh(target)
+            return target
+
+        if is_variant and existing_rows:
+            parent_clip_id = existing_rows[0].id
+
     title = re.sub(r"[_-]+", " ", file_path.stem).strip()[:100] or "Untitled Short"
     clip = ClipQueue(
         channel_id=channel_id,
-        lead_id=lead_id,
+        lead_id=resolved_lead_id,
+        parent_clip_id=parent_clip_id,
         local_file_path=str(file_path),
         title=title,
         description="#Shorts",
         tags_json="[]",
+        engine_used=spec_engine,
+        hook_shape=spec_hook_shape,
         status="draft",
     )
     db.add(clip)

@@ -1,0 +1,30 @@
+[package]
+name = "ytcc-core"
+version = "0.2.0"
+edition = "2021"
+description = "Native Rust + PyO3 acceleration core for yt-command-center (velocity-first Shorts scoring, Stage-1/Stage-2 metadata filtering, clip finder, caption chunker, editorial linter, face-crop math)"
+
+[lib]
+name = "ytcc_core"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "ytcc-core"
+path = "src/main.rs"
+
+[features]
+default = []
+extension-module = ["dep:pyo3", "pyo3/extension-module"]
+pyo3-embed = ["dep:pyo3"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+pyo3 = { version = "0.22", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

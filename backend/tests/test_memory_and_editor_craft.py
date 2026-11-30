@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -511,18 +512,180 @@ class MigrationAndMemoryIntegrationTests(unittest.TestCase):
         finally:
             db.close()
 
-        res = self.client.get(f"/api/analytics/{self.byte_id}/activity?days=30")
-        self.assertEqual(res.status_code, 200)
-        payload = res.json()
-        self.assertEqual(len(payload["points"]), 30)
-        self.assertEqual(payload["total_published"], 3)
-        self.assertEqual(payload["total_views"], 12_500 + 4_200 + 2_100)
+        growth_res = self.client.get(f"/api/analytics/channel-growth/{self.byte_id}")
+        self.assertEqual(growth_res.status_code, 200)
+        growth_payload = growth_res.json()
+        self.assertEqual(growth_payload["channel_id"], self.byte_id)
+        self.assertEqual(growth_payload["days"], 30)
+        self.assertEqual(len(growth_payload["points"]), 30)
+        self.assertEqual(growth_payload["total_published"], 3)
+        self.assertEqual(growth_payload["total_views"], 12_500 + 4_200 + 2_100)
 
-        by_date = {p["date"]: p for p in payload["points"]}
+        by_date = {p["date"]: p for p in growth_payload["points"]}
         self.assertEqual(by_date[today_str]["views"], 12_500)
         self.assertEqual(by_date[today_str]["published_count"], 2)
         self.assertEqual(by_date[two_days_ago]["views"], 4_200)
         self.assertEqual(by_date[two_days_ago]["published_count"], 0)
+
+        # Backwards-compatible alias returns the exact same 30-day series
+        legacy_res = self.client.get(f"/api/analytics/{self.byte_id}/activity?days=30")
+        self.assertEqual(legacy_res.status_code, 200)
+        self.assertEqual(legacy_res.json(), growth_payload)
+
+        # Validation & not-found handling
+        self.assertEqual(self.client.get("/api/analytics/channel-growth/999999").status_code, 404)
+        self.assertEqual(self.client.get("/api/analytics/channel-growth/0").status_code, 422)
+
+    def test_day3_postmortem_skips_unsynced_zero_view_clips_and_presyncs_when_authenticated(self) -> None:
+        from app.models import ClipQueue
+        from app.routers import analytics as analytics_router
+
+        now = datetime.now(UTC)
+        db = self.Session()
+        try:
+            for idx, views in enumerate((9_000, 10_000, 11_000), start=1):
+                db.add(
+                    ClipQueue(
+                        channel_id=self.cast_id,
+                        title=f"Base {idx}",
+                        status="published",
+                        postmortem_status="neutral",
+                        clip_views=views,
+                        clip_apv_pct=78.0,
+                        published_at=now - timedelta(days=8 - idx),
+                    )
+                )
+            unsynced = ClipQueue(
+                channel_id=self.cast_id,
+                title="Unsynced Mature Short",
+                status="published",
+                postmortem_status="pending",
+                youtube_video_id="unsyncedVid99",
+                clip_views=0,
+                clip_apv_pct=0.0,
+                clip_shares=0,
+                clip_likes=0,
+                published_at=now - timedelta(hours=90),
+            )
+            db.add(unsynced)
+            db.commit()
+            unsynced_id = unsynced.id
+        finally:
+            db.close()
+
+        # 1. Without a token on disk (offline/no sync), unsynced 0-view clip MUST NOT be marked flop.
+        res_offline = self.client.post(f"/api/analytics/{self.cast_id}/run-postmortem", json={})
+        self.assertEqual(res_offline.status_code, 200)
+        body_offline = res_offline.json()
+        self.assertEqual(body_offline["evaluated_count"], 0)
+        self.assertEqual(body_offline["flops_count"], 0)
+
+        db = self.Session()
+        try:
+            still_pending = db.get(ClipQueue, unsynced_id)
+            self.assertEqual(still_pending.postmortem_status, "pending")
+        finally:
+            db.close()
+
+        # 2. When a token exists, run-postmortem auto-syncs fresh per-video views BEFORE classifying.
+        fake_token = Path(self._tmp.name) / "castcutsfm_token.json"
+        fake_token.write_text("{}", encoding="utf-8")
+        with (
+            patch.object(analytics_router, "get_token_path", return_value=fake_token),
+            patch.object(
+                analytics_router,
+                "fetch_recent_analytics",
+                return_value={"daily_rows": [], "tier1_geo_share_pct": 82.0},
+            ),
+            patch.object(
+                analytics_router,
+                "fetch_video_metrics",
+                return_value={
+                    "unsyncedVid99": {
+                        "views": 25_000,
+                        "likes": 900,
+                        "shares": 85,
+                        "apv_pct": 89.5,
+                    }
+                },
+            ),
+        ):
+            res_synced = self.client.post(f"/api/analytics/{self.cast_id}/run-postmortem", json={})
+        self.assertEqual(res_synced.status_code, 200)
+        body_synced = res_synced.json()
+        self.assertEqual(body_synced["evaluated_count"], 1)
+        self.assertEqual(body_synced["hits_count"], 1)
+        self.assertEqual(body_synced["results"][0]["clip_id"], unsynced_id)
+        self.assertEqual(body_synced["results"][0]["views"], 25_000)
+
+    def test_attach_local_file_deduplicates_promoted_lead_row_and_links_variant(self) -> None:
+        from app.models import ClipQueue, OutlierLead
+        from app.routers import queue as queue_router
+
+        db = self.Session()
+        try:
+            lead = OutlierLead(
+                channel_id=self.cast_id,
+                source_url="https://www.youtube.com/shorts/dedupeVid01",
+                video_id="dedupeVid01",
+                source_title="Why Couples Argue About Money",
+                creator_name="Chris Williamson",
+                views=180_000,
+                outlier_ratio=4.4,
+                duration_sec=32,
+                transcript_or_notes="Real promoted notes",
+                hook_breakdown="direct claim",
+                status="new",
+            )
+            db.add(lead)
+            db.commit()
+            db.refresh(lead)
+            lead_id = lead.id
+        finally:
+            db.close()
+
+        # Promote creates 1 unattached ClipQueue row for (cast_id, lead_id)
+        promo = self.client.post(f"/api/research/leads/{lead_id}/promote")
+        self.assertEqual(promo.status_code, 200)
+        promoted_clip_id = promo.json()["id"]
+
+        ready_dir = Path(self._tmp.name) / "ready_edits"
+        ready_dir.mkdir(parents=True, exist_ok=True)
+        base_mp4 = ready_dir / f"castcutsfm_{lead_id}.mp4"
+        base_mp4.write_bytes(b"fake-mp4-bytes")
+        variant_mp4 = ready_dir / f"castcutsfm_{lead_id}_vB.mp4"
+        variant_mp4.write_bytes(b"fake-variant-bytes")
+
+        with patch.object(queue_router, "_ready_dir", return_value=ready_dir):
+            # Attaching <slug>_<lead_id>.mp4 updates the promoted row instead of creating a duplicate!
+            attach_res = self.client.post(
+                "/api/queue/attach",
+                json={"channel_id": self.cast_id, "file_name": base_mp4.name},
+            )
+            self.assertEqual(attach_res.status_code, 201)
+            attached = attach_res.json()
+            self.assertEqual(attached["id"], promoted_clip_id)
+            self.assertEqual(attached["lead_id"], lead_id)
+            self.assertEqual(Path(attached["local_file_path"]).name, base_mp4.name)
+            self.assertEqual(attached["status"], "ready_for_gemini")
+
+            # Attaching a remix variant <slug>_<lead_id>_vB.mp4 creates a child row linked to lead + parent!
+            variant_res = self.client.post(
+                "/api/queue/attach",
+                json={"channel_id": self.cast_id, "file_name": variant_mp4.name},
+            )
+            self.assertEqual(variant_res.status_code, 201)
+            variant = variant_res.json()
+            self.assertNotEqual(variant["id"], promoted_clip_id)
+            self.assertEqual(variant["lead_id"], lead_id)
+            self.assertEqual(variant["parent_clip_id"], promoted_clip_id)
+
+        db = self.Session()
+        try:
+            all_rows = db.query(ClipQueue).filter(ClipQueue.channel_id == self.cast_id).all()
+            self.assertEqual(len(all_rows), 2)
+        finally:
+            db.close()
 
 
 class EditorCraftAndRemixerTests(unittest.TestCase):
@@ -771,6 +934,42 @@ class EditorCraftAndRemixerTests(unittest.TestCase):
             self.assertIn("aresample=48000", fg)
             self.assertIn("atrim=start=3.000", fg)
             self.assertIn("concat=n=2:v=0:a=1", fg)
+
+    def test_cli_defaults_castcutsfm_to_pulsecut_and_face_tracker_centers_on_face_x(self) -> None:
+        from editor import cli as editor_cli
+        from editor.pipeline import face_tracker
+
+        parser = editor_cli.build_parser()
+
+        # 1. CastCutsFM defaults to pulsecut, explicit --engine overrides cleanly, ByteCutsFM defaults to hyperframes.
+        cast_args = parser.parse_args(["prep", "--channel", "castcutsfm", "--lead", "10", "--source", "in.mp4"])
+        self.assertEqual(editor_cli._spec_from_args(cast_args).engine, "pulsecut")
+
+        cast_remotion = parser.parse_args(
+            ["prep", "--channel", "castcutsfm", "--lead", "10", "--source", "in.mp4", "--engine", "remotion"]
+        )
+        self.assertEqual(editor_cli._spec_from_args(cast_remotion).engine, "remotion")
+
+        byte_args = parser.parse_args(["prep", "--channel", "bytecutsfm", "--lead", "22", "--source", "in.mp4"])
+        self.assertEqual(editor_cli._spec_from_args(byte_args).engine, "hyperframes")
+
+        # 2. face_tracker centers crop horizontally on detected face X-center (with crop_left compensation)
+        #    and uses next-sample time boundaries so sample 0 applies at t=0.
+        #    1920x1080 -> 9:16 crop_width = 606; face at x=1200 with crop_left=100 => eff_face=1100 => x = 1100 - 303 = 797.0
+        fake_samples = [
+            (0.0, 1200.0, 1200.0),
+            (5.0, 1400.0, 1400.0),
+        ]
+        with patch.object(face_tracker, "track_face_centers", return_value=fake_samples):
+            expr = face_tracker.crop_x_expression(
+                "dummy.mp4",
+                source_width=1820,
+                source_height=1080,
+                duration=10.0,
+                center_fraction=0.5,
+                crop_left=100,
+            )
+        self.assertEqual(expr, "if(lt(t,5.000),797.0,997.0)")
 
 
 if __name__ == "__main__":

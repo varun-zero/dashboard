@@ -48,7 +48,13 @@ def _parse_cuts(raw: str | None, duration: float) -> list[CutSegment]:
     return [CutSegment(**item) for item in data]
 
 
-def prepare_spec(spec: EditSpec, transcribe: bool = True) -> EditSpec:
+def prepare_spec(
+    spec: EditSpec,
+    transcribe: bool = True,
+    *,
+    auto_clip: bool = False,
+    auto_jump_cuts: bool = False,
+) -> EditSpec:
     """Trim, reframe, normalize, split audio, transcribe, and persist EditSpec."""
     SPECS_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -57,6 +63,45 @@ def prepare_spec(spec: EditSpec, transcribe: bool = True) -> EditSpec:
     source = Path(spec.source_video_path)
     if not source.is_file():
         raise FileNotFoundError(f"Source video not found: {source}")
+
+    # Optional transcript-guided auto-clip selection and/or dead-air jump-cut planning.
+    if (auto_clip or auto_jump_cuts) and not spec.cuts:
+        from editor.pipeline.clip_finder import (
+            build_jump_cut_plan,
+            cuts_to_segments,
+            find_best_clips,
+        )
+        from editor.pipeline.transcribe import transcribe_words
+
+        try:
+            src_info = media_tools.probe_media(source)
+            src_audio = WORK_DIR / f"{basename}_source_audio.m4a"
+            media_tools.extract_normalized_audio(source, src_audio, spec.audio.normalize_lufs)
+            src_words = transcribe_words(src_audio)
+            if auto_clip:
+                found = find_best_clips(src_words, top_k=1)
+                candidates = found.get("candidates") or []
+                if candidates:
+                    best = candidates[0]
+                    if auto_jump_cuts and best.get("cuts"):
+                        spec.cuts = cuts_to_segments(best["cuts"])
+                    else:
+                        spec.cuts = [CutSegment(start_sec=best["start"], end_sec=best["end"], zoom=1.0)]
+                    if not (spec.hook.headline or "").strip() and best.get("suggested_hook"):
+                        spec.hook.headline = best["suggested_hook"]
+                    print(
+                        f"[auto-clip] selected {best['start']:.1f}s-{best['end']:.1f}s "
+                        f"(score {best['score']}/100, {len(spec.cuts)} cut(s))"
+                    )
+            elif auto_jump_cuts and src_words:
+                cuts, trimmed = build_jump_cut_plan(src_words, 0.0, float(src_info["duration_sec"]))
+                spec.cuts = cuts_to_segments(cuts)
+                print(
+                    f"[auto-jump-cuts] planned {len(spec.cuts)} segments "
+                    f"(trimmed to {trimmed:.1f}s from {src_info['duration_sec']:.1f}s)"
+                )
+        except Exception as exc:
+            print(f"WARNING: auto-clip/jump-cut planning skipped ({exc}); using full source.")
 
     cuts_path = WORK_DIR / f"{basename}_cuts.mp4"
     media_tools.build_cut_concat(source, spec.cuts, cuts_path)
@@ -157,6 +202,8 @@ def _common_prep_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--watermark-left", type=int, default=None)
     parser.add_argument("--watermark-right", type=int, default=None)
     parser.add_argument("--cuts", help='JSON array: [{"start_sec":0,"end_sec":4,"zoom":1.0}]')
+    parser.add_argument("--auto-clip", action="store_true", help="Automatically find the highest-scoring 22-55s segment from transcript")
+    parser.add_argument("--auto-jump-cuts", action="store_true", help="Automatically trim dead air pauses with subtle punch-in zoom")
     parser.add_argument("--output-basename", default=None)
     parser.add_argument("--strict", action="store_true", help="Fail render on editorial linter warnings")
 
@@ -171,6 +218,8 @@ def _spec_from_args(args: argparse.Namespace) -> EditSpec:
         kwargs["secondary_video_path"] = args.secondary
     if getattr(args, "engine", None):
         kwargs["engine"] = args.engine
+    elif str(args.channel).strip().lower() == "castcutsfm":
+        kwargs["engine"] = "pulsecut"
     if getattr(args, "quality", None):
         kwargs["quality"] = args.quality
     if getattr(args, "layout", None):
@@ -205,7 +254,12 @@ def _spec_from_args(args: argparse.Namespace) -> EditSpec:
 
 def cmd_prep(args: argparse.Namespace) -> int:
     spec = _spec_from_args(args)
-    prepare_spec(spec, transcribe=not args.skip_transcribe)
+    prepare_spec(
+        spec,
+        transcribe=not args.skip_transcribe,
+        auto_clip=bool(getattr(args, "auto_clip", False)),
+        auto_jump_cuts=bool(getattr(args, "auto_jump_cuts", False)),
+    )
     return 0
 
 
@@ -286,9 +340,46 @@ def cmd_run_all(args: argparse.Namespace) -> int:
         spec.engine = args.engine
     if args.quality:
         spec.quality = args.quality
-    prepare_spec(spec, transcribe=not args.skip_transcribe)
+    prepare_spec(
+        spec,
+        transcribe=not args.skip_transcribe,
+        auto_clip=bool(getattr(args, "auto_clip", False)),
+        auto_jump_cuts=bool(getattr(args, "auto_jump_cuts", False)),
+    )
     out = render_spec(spec, strict=bool(getattr(args, "strict", False)))
     qc_video(out, spec.resolved_basename())
+    return 0
+
+
+def cmd_find_clips(args: argparse.Namespace) -> int:
+    from editor.pipeline.clip_finder import find_best_clips
+    from editor.pipeline.transcribe import transcribe_words
+
+    source = Path(args.source)
+    if not source.is_file():
+        raise FileNotFoundError(f"Source file not found: {source}")
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    audio = WORK_DIR / f"{source.stem}_findclips.m4a"
+    media_tools.extract_normalized_audio(source, audio)
+    words = transcribe_words(audio)
+    result = find_best_clips(
+        words,
+        min_duration_sec=args.min_duration,
+        max_duration_sec=args.max_duration,
+        top_k=args.top_k,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    candidates = result.get("candidates") or []
+    print(f"[find-clips] scored {result.get('total_windows_scored', 0)} windows; top {len(candidates)}:")
+    for idx, c in enumerate(candidates, start=1):
+        print(
+            f"  #{idx} [{c['start']:.1f}s -> {c['end']:.1f}s] score={c['score']}/100 "
+            f"wps={c['wps']} cuts={len(c['cuts'])} hook=\"{c['suggested_hook']}\""
+        )
+        if c.get("reasons"):
+            print(f"      reasons: {', '.join(c['reasons'])}")
     return 0
 
 
@@ -344,6 +435,17 @@ def build_parser() -> argparse.ArgumentParser:
     run_all = sub.add_parser("run-all", help="prep -> render -> qc")
     _common_prep_args(run_all)
     run_all.set_defaults(func=cmd_run_all)
+
+    find_clips_cmd = sub.add_parser(
+        "find-clips",
+        help="Transcribe a podcast/source video and rank the best 22-55s Shorts segments",
+    )
+    find_clips_cmd.add_argument("--source", required=True, help="Source video or audio file path")
+    find_clips_cmd.add_argument("--min-duration", type=float, default=22.0)
+    find_clips_cmd.add_argument("--max-duration", type=float, default=55.0)
+    find_clips_cmd.add_argument("--top-k", type=int, default=5)
+    find_clips_cmd.add_argument("--json", action="store_true", help="Output raw JSON candidates")
+    find_clips_cmd.set_defaults(func=cmd_find_clips)
 
     catalog = sub.add_parser("hf-catalog", help="Search/install HyperFrames registry blocks")
     catalog.add_argument("--query", default=None)

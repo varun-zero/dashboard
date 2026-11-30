@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -27,8 +27,12 @@ from app.schemas import (
     SyncOut,
 )
 from app.services.postmortem import get_channel_postmortem_overview, run_channel_postmortem
-from app.services.youtube_auth import TokenExpiredError
-from app.services.youtube_stats import fetch_recent_analytics, sync_channel_identity
+from app.services.youtube_auth import TokenExpiredError, get_token_path
+from app.services.youtube_stats import (
+    fetch_recent_analytics,
+    fetch_video_metrics,
+    sync_channel_identity,
+)
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -46,12 +50,6 @@ def _get_metric(db: Session, metric_id: int) -> DailyMetric:
         raise HTTPException(status_code=404, detail="Metric row not found")
     return metric
 
-
-def _count(db: Session, model, *conditions) -> int:
-    query = select(func.count(model.id))
-    for condition in conditions:
-        query = query.where(condition)
-    return db.scalar(query) or 0
 
 
 @router.get("/quota", response_model=QuotaOut)
@@ -90,64 +88,108 @@ def quota_history(db: Session = Depends(get_db)):
 @router.get("/summary", response_model=OverviewOut)
 def summary(db: Session = Depends(get_db)):
     channels = db.scalars(select(Channel).order_by(Channel.id)).all()
+    if not channels:
+        return OverviewOut(channels=[], totals=OverviewTotals())
+
+    # 1. Latest DailyMetric per channel in one grouped subquery
+    latest_subq = (
+        select(
+            DailyMetric.channel_id,
+            func.max(DailyMetric.date).label("max_date"),
+        )
+        .group_by(DailyMetric.channel_id)
+        .subquery()
+    )
+    latest_rows = db.scalars(
+        select(DailyMetric)
+        .join(
+            latest_subq,
+            (DailyMetric.channel_id == latest_subq.c.channel_id)
+            & (DailyMetric.date == latest_subq.c.max_date),
+        )
+        .order_by(DailyMetric.id.desc())
+    ).all()
+    latest_by_channel: dict[int, DailyMetric] = {}
+    for row in latest_rows:
+        latest_by_channel.setdefault(row.channel_id, row)
+
+    # 2. Lead counts per channel
+    lead_stats: dict[int, tuple[int, int]] = {
+        cid: (int(total or 0), int(new_cnt or 0))
+        for cid, total, new_cnt in db.execute(
+            select(
+                OutlierLead.channel_id,
+                func.count(OutlierLead.id),
+                func.sum(case((OutlierLead.status == "new", 1), else_=0)),
+            ).group_by(OutlierLead.channel_id)
+        ).all()
+    }
+
+    # 3. Clip counts per channel
+    clip_stats: dict[int, tuple[int, int, int]] = {
+        cid: (int(total or 0), int(scheduled or 0), int(published or 0))
+        for cid, total, scheduled, published in db.execute(
+            select(
+                ClipQueue.channel_id,
+                func.count(ClipQueue.id),
+                func.sum(
+                    case(
+                        (
+                            ClipQueue.scheduled_publish_at.is_not(None)
+                            & (ClipQueue.status != "published"),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                func.sum(case((ClipQueue.status == "published", 1), else_=0)),
+            ).group_by(ClipQueue.channel_id)
+        ).all()
+    }
+
+    # 4. Campaign counts + earnings per channel
+    campaign_stats: dict[int, tuple[int, int, float]] = {
+        cid: (int(total or 0), int(active or 0), float(earnings or 0.0))
+        for cid, total, active, earnings in db.execute(
+            select(
+                Campaign.channel_id,
+                func.count(Campaign.id),
+                func.sum(case((Campaign.total_budget_status != "ended", 1), else_=0)),
+                func.coalesce(func.sum(Campaign.estimated_earnings_usd), 0.0),
+            ).group_by(Campaign.channel_id)
+        ).all()
+    }
+
     summaries: list[ChannelSummary] = []
-    totals = OverviewTotals()
+    totals = OverviewTotals(
+        channels_total=len(channels),
+        channels_connected=sum(1 for c in channels if c.is_authenticated),
+    )
 
     for channel in channels:
-        latest = db.scalar(
-            select(DailyMetric)
-            .where(DailyMetric.channel_id == channel.id)
-            .order_by(DailyMetric.date.desc(), DailyMetric.id.desc())
-        )
-        leads_new = _count(
-            db, OutlierLead,
-            OutlierLead.channel_id == channel.id,
-            OutlierLead.status == "new",
-        )
-        clips_total = _count(db, ClipQueue, ClipQueue.channel_id == channel.id)
-        clips_scheduled = _count(
-            db, ClipQueue,
-            ClipQueue.channel_id == channel.id,
-            ClipQueue.scheduled_publish_at.is_not(None),
-            ClipQueue.status != "published",
-        )
-        clips_published = _count(
-            db, ClipQueue,
-            ClipQueue.channel_id == channel.id,
-            ClipQueue.status == "published",
-        )
-        active_campaigns = _count(
-            db, Campaign,
-            Campaign.channel_id == channel.id,
-            Campaign.total_budget_status != "ended",
-        )
-        earnings = db.scalar(
-            select(func.coalesce(func.sum(Campaign.estimated_earnings_usd), 0.0)).where(
-                Campaign.channel_id == channel.id
-            )
-        ) or 0.0
+        leads_total, leads_new = lead_stats.get(channel.id, (0, 0))
+        clips_total, clips_scheduled, clips_published = clip_stats.get(channel.id, (0, 0, 0))
+        campaigns_total, active_campaigns, earnings = campaign_stats.get(channel.id, (0, 0, 0.0))
 
         summaries.append(
             ChannelSummary(
                 channel=channel,
-                latest_metric=latest,
+                latest_metric=latest_by_channel.get(channel.id),
                 leads_new=leads_new,
                 clips_total=clips_total,
                 clips_scheduled=clips_scheduled,
                 clips_published=clips_published,
                 active_campaigns=active_campaigns,
-                estimated_earnings_usd=round(float(earnings), 2),
+                estimated_earnings_usd=round(earnings, 2),
             )
         )
-        totals.leads_total += _count(db, OutlierLead, OutlierLead.channel_id == channel.id)
+        totals.leads_total += leads_total
         totals.leads_new += leads_new
         totals.clips_total += clips_total
         totals.clips_published += clips_published
-        totals.campaigns_total += _count(db, Campaign, Campaign.channel_id == channel.id)
-        totals.estimated_earnings_usd += float(earnings)
+        totals.campaigns_total += campaigns_total
+        totals.estimated_earnings_usd += earnings
 
-    totals.channels_total = len(channels)
-    totals.channels_connected = sum(1 for c in channels if c.is_authenticated)
     totals.estimated_earnings_usd = round(totals.estimated_earnings_usd, 2)
     return OverviewOut(channels=summaries, totals=totals)
 
@@ -171,16 +213,33 @@ async def sync_metrics(payload: SyncIn):
         if not channel.is_authenticated:
             raise HTTPException(status_code=400, detail="Connect this channel before syncing metrics.")
         slug = channel.slug
+        published_video_ids = [
+            vid
+            for vid in db.scalars(
+                select(ClipQueue.youtube_video_id).where(
+                    ClipQueue.channel_id == channel.id,
+                    ClipQueue.status == "published",
+                    ClipQueue.youtube_video_id.is_not(None),
+                )
+            ).all()
+            if vid
+        ]
     finally:
         db.close()
 
-    def _fetch_remote() -> tuple[dict, dict]:
+    def _fetch_remote() -> tuple[dict, dict, dict[str, dict]]:
         identity = sync_channel_identity(slug)  # channels.list = 1 unit
         data = fetch_recent_analytics(slug, payload.days)  # 2 reports.query = 2 units
-        return identity, data
+        video_metrics: dict[str, dict] = {}
+        if published_video_ids:
+            try:
+                video_metrics = fetch_video_metrics(slug, published_video_ids, days=max(payload.days, 90))
+            except Exception:
+                video_metrics = {}
+        return identity, data, video_metrics
 
     try:
-        identity, data = await asyncio.to_thread(_fetch_remote)
+        identity, data, video_metrics = await asyncio.to_thread(_fetch_remote)
     except TokenExpiredError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
@@ -190,30 +249,11 @@ async def sync_metrics(payload: SyncIn):
     try:
         channel = _get_channel(db, payload.channel_id)
         channel.youtube_channel_id = identity["youtube_channel_id"]
-        synced = 0
-        for row in data.get("daily_rows", []):
-            try:
-                day = str(row[0])[:10]
-                metric = db.scalar(
-                    select(DailyMetric).where(
-                        DailyMetric.channel_id == channel.id, DailyMetric.date == day
-                    )
-                )
-                if metric is None:
-                    metric = DailyMetric(channel_id=channel.id, date=day)
-                    db.add(metric)
-                metric.views = int(row[1] or 0)
-                metric.estimated_minutes_watched = float(row[2] or 0)
-                metric.avg_view_duration_sec = float(row[3] or 0)
-                metric.avg_percentage_viewed = float(row[4] or 0)
-                metric.subscribers_gained = int(row[5] or 0)
-                metric.tier1_geo_share_pct = float(data.get("tier1_geo_share_pct") or 0)
-                synced += 1
-            except (ValueError, IndexError, TypeError):
-                continue
+        synced = _upsert_daily_metrics(db, channel.id, data)
+        _apply_video_metrics_to_clips(db, channel.id, video_metrics)
 
         db.commit()
-        record_quota_usage(db, general=3)
+        record_quota_usage(db, general=3 + (2 if video_metrics else 0))
         db.refresh(channel)
 
         latest = db.scalar(
@@ -267,20 +307,129 @@ def today():
     return {"date_pt": pacific_today()}
 
 
+@router.get("/channel-growth/{channel_id}", response_model=ChannelActivityOut)
+def get_channel_growth(
+    channel_id: int = Path(..., ge=1),
+    days: int = Query(default=30, ge=7, le=90),
+    db: Session = Depends(get_db),
+):
+    """Return daily publication counts and view counts for the last N days (default 30)."""
+    return _load_channel_growth_series(db, channel_id, days=days)
+
+
 @router.get("/{channel_id}/postmortem", response_model=PostmortemOverviewOut)
 def get_postmortem_overview(channel_id: int, db: Session = Depends(get_db)):
     channel = _get_channel(db, channel_id)
     return get_channel_postmortem_overview(db, channel)
 
 
+def _upsert_daily_metrics(db: Session, channel_id: int, data: dict) -> int:
+    synced = 0
+    for row in data.get("daily_rows", []):
+        try:
+            day = str(row[0])[:10]
+            metric = db.scalar(
+                select(DailyMetric).where(
+                    DailyMetric.channel_id == channel_id, DailyMetric.date == day
+                )
+            )
+            if metric is None:
+                metric = DailyMetric(channel_id=channel_id, date=day)
+                db.add(metric)
+            metric.views = int(row[1] or 0)
+            metric.estimated_minutes_watched = float(row[2] or 0)
+            metric.avg_view_duration_sec = float(row[3] or 0)
+            metric.avg_percentage_viewed = float(row[4] or 0)
+            metric.subscribers_gained = int(row[5] or 0)
+            metric.tier1_geo_share_pct = float(data.get("tier1_geo_share_pct") or 0)
+            synced += 1
+        except (ValueError, IndexError, TypeError):
+            continue
+    return synced
+
+
+def _apply_video_metrics_to_clips(
+    db: Session,
+    channel_id: int,
+    video_metrics: dict[str, dict],
+) -> int:
+    if not video_metrics:
+        return 0
+    clips = db.scalars(
+        select(ClipQueue).where(
+            ClipQueue.channel_id == channel_id,
+            ClipQueue.status == "published",
+            ClipQueue.youtube_video_id.in_(list(video_metrics.keys())),
+        )
+    ).all()
+    updated = 0
+    for clip in clips:
+        stats = video_metrics.get(clip.youtube_video_id or "")
+        if not stats:
+            continue
+        clip.clip_views = max(int(clip.clip_views or 0), int(stats.get("views") or 0))
+        clip.clip_likes = max(int(clip.clip_likes or 0), int(stats.get("likes") or 0))
+        clip.clip_shares = max(int(clip.clip_shares or 0), int(stats.get("shares") or 0))
+        apv = float(stats.get("apv_pct") or 0.0)
+        if apv > 0:
+            clip.clip_apv_pct = apv
+        updated += 1
+    return updated
+
+
 @router.post("/{channel_id}/run-postmortem", response_model=PostmortemRunOut)
-def run_postmortem(
+async def run_postmortem(
     channel_id: int,
     payload: PostmortemRunIn | None = None,
     db: Session = Depends(get_db),
 ):
     channel = _get_channel(db, channel_id)
     force_clip_id = payload.force_clip_id if payload else None
+
+    # Best-effort pre-check YouTube analytics + per-video metrics sync so fresh views are loaded
+    # before evaluating Day-3 clips (never blocks offline/unauthenticated channels).
+    if channel.is_authenticated and get_token_path(channel.slug).is_file():
+        published_video_ids = [
+            vid
+            for vid in db.scalars(
+                select(ClipQueue.youtube_video_id).where(
+                    ClipQueue.channel_id == channel.id,
+                    ClipQueue.status == "published",
+                    ClipQueue.youtube_video_id.is_not(None),
+                )
+            ).all()
+            if vid
+        ]
+
+        def _pre_sync() -> tuple[dict | None, dict[str, dict]]:
+            daily_data: dict | None = None
+            video_data: dict[str, dict] = {}
+            try:
+                daily_data = fetch_recent_analytics(channel.slug, 30)
+            except Exception:
+                daily_data = None
+            if published_video_ids:
+                try:
+                    video_data = fetch_video_metrics(channel.slug, published_video_ids, days=90)
+                except Exception:
+                    video_data = {}
+            return daily_data, video_data
+
+        try:
+            daily_data, video_data = await asyncio.to_thread(_pre_sync)
+            quota_used = 0
+            if daily_data is not None:
+                _upsert_daily_metrics(db, channel.id, daily_data)
+                quota_used += 2
+            if video_data:
+                _apply_video_metrics_to_clips(db, channel.id, video_data)
+                quota_used += 2
+            if quota_used > 0:
+                db.commit()
+                record_quota_usage(db, general=quota_used)
+        except Exception:
+            db.rollback()
+
     return run_channel_postmortem(db, channel, force_clip_id=force_clip_id)
 
 
@@ -339,20 +488,23 @@ def build_channel_activity_series(
     )
 
 
-@router.get("/{channel_id}/activity", response_model=ChannelActivityOut)
-def get_channel_activity(
+def _load_channel_growth_series(
+    db: Session,
     channel_id: int,
-    days: int = Query(default=30, ge=7, le=90),
-    db: Session = Depends(get_db),
-):
+    *,
+    days: int = 30,
+) -> ChannelActivityOut:
     _get_channel(db, channel_id)
     today_date = date.today()
-    cutoff = (today_date - timedelta(days=days - 1)).isoformat()
+    start_date = today_date - timedelta(days=days - 1)
+    cutoff_iso = start_date.isoformat()
+    # Subtract 1 day buffer for timezone-offset timestamps before exact date bucketing in Python.
+    cutoff_dt = datetime.combine(start_date - timedelta(days=1), time.min)
 
     metrics = db.scalars(
         select(DailyMetric).where(
             DailyMetric.channel_id == channel_id,
-            DailyMetric.date >= cutoff,
+            DailyMetric.date >= cutoff_iso,
         )
     ).all()
     published_clips = db.scalars(
@@ -360,6 +512,7 @@ def get_channel_activity(
             ClipQueue.channel_id == channel_id,
             ClipQueue.status == "published",
             ClipQueue.published_at.is_not(None),
+            ClipQueue.published_at >= cutoff_dt,
         )
     ).all()
 
@@ -370,3 +523,12 @@ def get_channel_activity(
         days=days,
         end_date=today_date,
     )
+
+
+@router.get("/{channel_id}/activity", response_model=ChannelActivityOut)
+def get_channel_activity(
+    channel_id: int = Path(..., ge=1),
+    days: int = Query(default=30, ge=7, le=90),
+    db: Session = Depends(get_db),
+):
+    return _load_channel_growth_series(db, channel_id, days=days)

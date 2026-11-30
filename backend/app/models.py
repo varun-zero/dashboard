@@ -47,6 +47,8 @@ class OutlierLead(Base):
     views: Mapped[int] = mapped_column(Integer, default=0)
     views_per_day: Mapped[float] = mapped_column(Float, default=0.0, index=True)
     outlier_ratio: Mapped[float] = mapped_column(Float, default=0.0)
+    clip_score: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    clip_score_reasons_json: Mapped[str] = mapped_column(Text, default="[]")
     duration_sec: Mapped[int] = mapped_column(Integer, default=0)
     upload_date: Mapped[str] = mapped_column(String(16), default="")  # YYYY-MM-DD
     hashtags_json: Mapped[str] = mapped_column(Text, default="[]")

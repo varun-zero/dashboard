@@ -69,7 +69,7 @@ class CredentialStatusOut(BaseModel):
 SourceMode = Literal["hashtag", "search", "channel_shorts", "url"]
 UploadWindow = Literal["24h", "7d", "30d", "90d", "custom", "any"]
 DurationBand = Literal["any_short", "sweet_spot", "ultra_short"]
-LeadSortBy = Literal["velocity", "outlier_ratio", "views", "newest"]
+LeadSortBy = Literal["clip_score", "velocity", "outlier_ratio", "views", "newest"]
 
 
 class LeadOut(ORMBase):
@@ -84,6 +84,8 @@ class LeadOut(ORMBase):
     views: int
     views_per_day: float = 0.0
     outlier_ratio: float
+    clip_score: float = 0.0
+    clip_score_reasons_json: str = "[]"
     duration_sec: int
     upload_date: str = ""
     hashtags_json: str = "[]"
@@ -95,7 +97,7 @@ class LeadOut(ORMBase):
     transcript_or_notes: str
     hook_breakdown: str
     status: str
-    discovered_at: datetime
+    discovered_at: datetime | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -104,6 +106,17 @@ class LeadOut(ORMBase):
             value = json.loads(self.hashtags_json or "[]")
             if isinstance(value, list):
                 return [str(tag) for tag in value if str(tag).strip()]
+        except (ValueError, TypeError):
+            pass
+        return []
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def clip_score_reasons(self) -> list[str]:
+        try:
+            value = json.loads(self.clip_score_reasons_json or "[]")
+            if isinstance(value, list):
+                return [str(item) for item in value if str(item).strip()]
         except (ValueError, TypeError):
             pass
         return []

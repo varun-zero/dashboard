@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   CartesianGrid,
   Line,
@@ -85,7 +85,7 @@ function ActivityTooltip({
   );
 }
 
-export default function ChannelActivityChart({
+function ChannelActivityChart({
   channelId,
   channelName,
   refreshKey = 0,
@@ -103,16 +103,17 @@ export default function ChannelActivityChart({
   }, []);
 
   useEffect(() => {
-    let active = true;
-    apiFetch<ChannelActivity>(`/api/analytics/${channelId}/activity?days=30`, {
+    const controller = new AbortController();
+    apiFetch<ChannelActivity>(`/api/analytics/channel-growth/${channelId}`, {
       timeoutMs: 10000,
+      signal: controller.signal,
     })
       .then((res) => {
-        if (active) setActivity(res);
+        if (!controller.signal.aborted) setActivity(res);
       })
       .catch(() => undefined);
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [channelId, refreshKey]);
 
@@ -122,11 +123,15 @@ export default function ChannelActivityChart({
   );
   const stats = useMemo(() => summarizeChartActivity(rows), [rows]);
 
-  const isDark = mode === "dark";
-  const viewsColor = isDark ? "#60a5fa" : "#2563eb";
-  const pubsColor = isDark ? "#34d399" : "#059669";
-  const gridStroke = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)";
-  const tickColor = isDark ? "#9ca3af" : "#64748b";
+  const { viewsColor, pubsColor, gridStroke, tickColor } = useMemo(() => {
+    const isDark = mode === "dark";
+    return {
+      viewsColor: isDark ? "#60a5fa" : "#2563eb",
+      pubsColor: isDark ? "#34d399" : "#059669",
+      gridStroke: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.08)",
+      tickColor: isDark ? "#9ca3af" : "#64748b",
+    };
+  }, [mode]);
 
   const viewsDomainMax = stats.maxViews > 0 ? Math.ceil(stats.maxViews * 1.15) : 100;
   const pubsDomainMax = Math.max(2, stats.maxPublished + 1);
@@ -247,3 +252,5 @@ export default function ChannelActivityChart({
     </div>
   );
 }
+
+export default memo(ChannelActivityChart);

@@ -116,6 +116,17 @@ def _scan_slop(text: str, field_name: str, warnings: list[LintIssue]) -> None:
             )
 
 
+def _try_rust_lint_spec(payload: dict) -> dict | None:
+    try:
+        from backend.app.services.rust_bridge import call_rust
+    except ImportError:
+        try:
+            from app.services.rust_bridge import call_rust  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    return call_rust("lint_spec", payload)
+
+
 def lint_spec(
     spec: EditSpec,
     *,
@@ -127,11 +138,67 @@ def lint_spec(
     warnings: list[LintIssue] = []
     unbacked_claims: list[str] = []
 
-    # 1. Anti-AI-Slop checks across hook, callouts, and captions
-    _scan_slop(spec.hook.headline, "hook.headline", warnings)
-    _scan_slop(spec.hook.subtext, "hook.subtext", warnings)
+    caption_text = " ".join(w.word for w in spec.captions if w.word).strip()
+    text_surfaces = [
+        {"field": "hook.headline", "text": spec.hook.headline or ""},
+        {"field": "hook.subtext", "text": spec.hook.subtext or ""},
+        *({"field": f"callouts[{idx}].text", "text": c.text or ""} for idx, c in enumerate(spec.callouts)),
+        {"field": "captions", "text": caption_text},
+    ]
+    claim_surfaces = [
+        {"field": "hook.headline", "text": spec.hook.headline or ""},
+        {"field": "hook.subtext", "text": spec.hook.subtext or ""},
+        *({"field": f"callouts[{i}].text", "text": c.text or ""} for i, c in enumerate(spec.callouts)),
+    ]
+    backed_urls = [fs for fs in spec.fact_sources if fs.source_url.strip()]
+
+    # 1 & 3. Anti-AI-Slop & bytecutsfm Fact-Backing Check (Rust-accelerated when available)
+    rust_lint = _try_rust_lint_spec(
+        {
+            "texts": text_surfaces,
+            "claim_surfaces": claim_surfaces,
+            "channel_slug": spec.channel_slug or "",
+            "has_fact_sources": bool(backed_urls),
+        }
+    )
+    if rust_lint is not None and isinstance(rust_lint.get("warnings"), list):
+        for item in rust_lint["warnings"]:
+            warnings.append(
+                LintIssue(
+                    code=str(item.get("code") or "LINT_WARN"),
+                    severity=str(item.get("severity") or "warning"),
+                    field=str(item.get("field") or ""),
+                    message=str(item.get("message") or ""),
+                )
+            )
+        unbacked_claims.extend(str(c) for c in (rust_lint.get("unbacked_claims") or []))
+    else:
+        for item in text_surfaces:
+            _scan_slop(item["text"], item["field"], warnings)
+
+        if (spec.channel_slug or "").strip().lower() == "bytecutsfm":
+            seen_tokens: set[str] = set()
+            for item in claim_surfaces:
+                content = item["text"]
+                if not content:
+                    continue
+                for match in NUMERIC_CLAIM_RE.finditer(content):
+                    token = match.group(0).strip()
+                    if not backed_urls and token.lower() not in seen_tokens:
+                        seen_tokens.add(token.lower())
+                        msg = f"UNBACKED_CLAIM: Metric '{token}' in {item['field']} has no fact_sources entry."
+                        unbacked_claims.append(msg)
+                        warnings.append(
+                            LintIssue(
+                                code="UNBACKED_CLAIM",
+                                severity="warning",
+                                field=item["field"],
+                                message=msg,
+                            )
+                        )
+
+    # Callout dwell checks
     for idx, callout in enumerate(spec.callouts):
-        _scan_slop(callout.text, f"callouts[{idx}].text", warnings)
         if callout.duration_sec < MIN_CALLOUT_DWELL_SEC:
             warnings.append(
                 LintIssue(
@@ -144,9 +211,6 @@ def lint_spec(
                     ),
                 )
             )
-
-    caption_text = " ".join(w.word for w in spec.captions if w.word).strip()
-    _scan_slop(caption_text, "captions", warnings)
 
     # 2. Safe-zone & hook readability checks (hard errors)
     headline = (spec.hook.headline or "").strip()
@@ -188,33 +252,6 @@ def lint_spec(
                     ),
                 )
             )
-
-    # 3. bytecutsfm Fact-Backing Check for numeric metrics
-    if (spec.channel_slug or "").strip().lower() == "bytecutsfm":
-        claim_surfaces = [
-            ("hook.headline", spec.hook.headline),
-            ("hook.subtext", spec.hook.subtext),
-            *((f"callouts[{i}].text", c.text) for i, c in enumerate(spec.callouts)),
-        ]
-        backed_urls = [fs for fs in spec.fact_sources if fs.source_url.strip()]
-        seen_tokens: set[str] = set()
-        for field_name, content in claim_surfaces:
-            if not content:
-                continue
-            for match in NUMERIC_CLAIM_RE.finditer(content):
-                token = match.group(0).strip()
-                if not backed_urls and token.lower() not in seen_tokens:
-                    seen_tokens.add(token.lower())
-                    msg = f"UNBACKED_CLAIM: Metric '{token}' in {field_name} has no fact_sources entry."
-                    unbacked_claims.append(msg)
-                    warnings.append(
-                        LintIssue(
-                            code="UNBACKED_CLAIM",
-                            severity="warning",
-                            field=field_name,
-                            message=msg,
-                        )
-                    )
 
     # 4. Audio mix & SFX guardrails
     audio_check = validate_audio_mix(spec, sfx_root=sfx_root)

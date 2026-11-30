@@ -61,13 +61,56 @@ def probe_media(path: str | Path) -> dict:
     }
 
 
+def build_cut_filtergraph(
+    usable: list[CutSegment],
+    *,
+    width: int,
+    height: int,
+    has_audio: bool,
+) -> str:
+    """Build the FFmpeg filter_complex graph for trimming, optional punch-in zoom, and concat."""
+    parts: list[str] = []
+    even_w = max(2, (int(width) // 2) * 2) if width > 0 else 0
+    even_h = max(2, (int(height) // 2) * 2) if height > 0 else 0
+
+    for idx, cut in enumerate(usable):
+        zoom = float(cut.zoom or 1.0)
+        zoom_chain = ""
+        if zoom > 1.001 and even_w > 0 and even_h > 0:
+            crop_w = max(2, (int(even_w / zoom) // 2) * 2)
+            crop_h = max(2, (int(even_h / zoom) // 2) * 2)
+            zoom_chain = f",crop={crop_w}:{crop_h},scale={even_w}:{even_h}:flags=lanczos,setsar=1"
+        elif even_w > 0 and even_h > 0 and any(float(c.zoom or 1.0) > 1.001 for c in usable):
+            zoom_chain = ",setsar=1"
+
+        parts.append(
+            f"[0:v]trim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
+            f"setpts=PTS-STARTPTS{zoom_chain}[v{idx}]"
+        )
+        if has_audio:
+            parts.append(
+                f"[0:a]atrim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
+                f"asetpts=PTS-STARTPTS[a{idx}]"
+            )
+
+    concat_inputs = "".join(
+        f"[v{i}]" + (f"[a{i}]" if has_audio else "")
+        for i in range(len(usable))
+    )
+    if has_audio:
+        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=1[outv][outa]")
+    else:
+        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=0[outv]")
+    return ";".join(parts)
+
+
 def build_cut_concat(
     video_path: str | Path,
     cuts: list[CutSegment],
     out_path: str | Path,
     source_duration: float | None = None,
 ) -> Path:
-    """Trim and concatenate source segments into one intermediate MP4."""
+    """Trim, apply optional per-segment punch-in zoom, and concatenate source segments."""
     video_path = Path(video_path)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,35 +126,25 @@ def build_cut_concat(
     if not usable:
         usable = [CutSegment(start_sec=0.0, end_sec=max(duration, 1.0))]
 
-    if len(usable) == 1 and usable[0].start_sec == 0.0 and abs(usable[0].end_sec - duration) < 0.2:
+    has_zoom = any(float(c.zoom or 1.0) > 1.001 for c in usable)
+    if (
+        len(usable) == 1
+        and not has_zoom
+        and usable[0].start_sec == 0.0
+        and abs(usable[0].end_sec - duration) < 0.2
+    ):
         shutil.copy2(video_path, out_path)
         return out_path
 
-    parts: list[str] = []
-    stream_map: list[str] = []
-    for idx, cut in enumerate(usable):
-        parts.append(
-            f"[0:v]trim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
-            f"setpts=PTS-STARTPTS[v{idx}]"
-        )
-        if info["has_audio"]:
-            parts.append(
-                f"[0:a]atrim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
-                f"asetpts=PTS-STARTPTS[a{idx}]"
-            )
-        stream_map.append(f"[v{idx}]")
-    concat_inputs = "".join(
-        f"[v{i}]" + ("[a%d]" % i if info["has_audio"] else "")
-        for i in range(len(usable))
+    graph = build_cut_filtergraph(
+        usable,
+        width=int(info.get("width") or 0),
+        height=int(info.get("height") or 0),
+        has_audio=bool(info["has_audio"]),
     )
+    cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", graph, "-map", "[outv]"]
     if info["has_audio"]:
-        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=1[outv][outa]")
-        cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", ";".join(parts)]
-        cmd += ["-map", "[outv]", "-map", "[outa]", "-c:a", "aac", "-b:a", "192k"]
-    else:
-        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=0[outv]")
-        cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", ";".join(parts)]
-        cmd += ["-map", "[outv]"]
+        cmd += ["-map", "[outa]", "-c:a", "aac", "-b:a", "192k"]
     cmd += [
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
@@ -182,15 +215,19 @@ def _base_chains(
     eff_h = max(2, info["height"] - max(0, spec.watermark_crop.top) - max(0, spec.watermark_crop.bottom))
     crop_w = min(eff_w, max(2, int(eff_h * 9 / 16 / 2) * 2))
     crop_h = eff_h
-    # Keep the speaker centered (slightly left of the crop midpoint) so the
-    # head remains inside the 840x960 safe box, clear of the right 192px rail.
-    expression = crop_x_expression(
-        track_source,
-        source_width=eff_w,
-        source_height=eff_h,
-        duration=info["duration_sec"],
-        center_fraction=0.45,
-    )
+    # Center the 9:16 crop horizontally on the detected face X-center
+    # (compensating for any watermark left-crop applied earlier in the chain).
+    try:
+        expression = crop_x_expression(
+            track_source,
+            source_width=eff_w,
+            source_height=eff_h,
+            duration=info["duration_sec"],
+            center_fraction=0.5,
+            crop_left=max(0, spec.watermark_crop.left),
+        )
+    except Exception:
+        expression = "(iw-ow)/2"
     chain = (
         f"[{source_label}]{crop}crop={crop_w}:{crop_h}:x='{expression}':y=0,"
         "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[outv]"

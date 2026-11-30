@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import statistics
 import threading
@@ -28,6 +29,14 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import OutlierLead
 from app.schemas import ScanJobOut, ScanRequest
+from app.services.discovery_library import (
+    HIGH_SIGNAL_PODCAST_HANDLES,
+    TRENDING_NICHE_HASHTAGS,
+    get_canonical_handle_aliases,
+    get_discovery_defaults_for_channel,
+    get_podcast_signal_terms,
+)
+from app.services.rust_bridge import call_rust, call_rust_clip_score
 
 UTC = timezone.utc
 
@@ -57,6 +66,10 @@ _YT_ID_PATTERNS = (
 )
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{2,64}$")
 _LOCALE_RE = re.compile(r"^[A-Za-z]{2}$")
+_NON_TAG_CHARS_RE = re.compile(r"[^a-z0-9_]")
+_SPLIT_TOKEN_RE = re.compile(r"[\s,]+")
+_URL_HANDLE_RE = re.compile(r"/@([A-Za-z0-9._-]{2,64})")
+_URL_CHANNEL_ID_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{10,40})")
 
 # Non-Latin Unicode blocks (Devanagari, Indic, Arabic, Cyrillic, CJK, Kana, Hangul, Thai, Hebrew, Greek, etc.)
 _NON_LATIN_SCRIPT_RE = re.compile(
@@ -80,7 +93,16 @@ _REGIONAL_SPAM_RE = re.compile(
     re.IGNORECASE,
 )
 
-_PODCAST_HASHTAGS = {"podcast", "podcastclips", "podcasts", "podcastclip"}
+_PODCAST_HASHTAGS = {
+    "podcast",
+    "podcastclips",
+    "podcasts",
+    "podcastclip",
+    "podcastmoments",
+    "sportspodcast",
+    "interviewclips",
+    "debateclips",
+}
 
 _SPAM_HIJACK_TAGS = {
     "shortsfeed",
@@ -104,24 +126,45 @@ _SPAM_HIJACK_TAGS = {
     "wkwkproject",
 }
 
-# Canonical active YouTube /shorts handles when friendly creator handles 404 or lack a /shorts tab.
+# Canonical active YouTube /shorts handles merged with the curated Famous Podcasts library.
 KNOWN_SHORTS_HANDLE_ALIASES: dict[str, str] = {
     "@flagrant": "@OfficialFlagrant",
     "@chriswilliamson": "@ChrisWillx",
     "@diaryofaceo": "@TheDiaryOfACEO",
     "@mattwolfe": "@mreflow",
+    **get_canonical_handle_aliases(),
 }
 
-_PODCAST_SIGNAL_RE = re.compile(
+_HOOK_TRIGGER_RE = re.compile(
     r"\b(?:"
-    r"podcast|podcasts|interview|interviews|episode|ep\s*#?\d+|host|guest|"
-    r"clips?|debate|debates|conversation|talk\s+show|talks|"
-    r"rogan|jre|theo\s*von|flagrant|schulz|williamson|modern\s*wisdom|"
-    r"diary\s+of\s+a\s+ceo|doac|bartlett|lex\s*fridman|impaulsive|logan\s*paul|"
-    r"huberman|shawn\s*ryan|patrick\s*bet|pbd|valuetainment|all-in|all\s+in\s+pod|"
-    r"comedian|founder|ceo|billionaire|psychologist|neuroscientist|author|professor|"
-    r"mic|studio|asked|explains|reveals|admits|breaks\s+down"
+    r"why|how|never|stop|truth|secret|mistake|worst|best|biggest|changed|"
+    r"exposed|realized|ruined|destroyed|million|billion|rule|hack|warning|"
+    r"actually|nobody|everyone"
     r")\b",
+    re.IGNORECASE,
+)
+
+_BASE_PODCAST_SIGNAL_TERMS = [
+    r"podcast", r"podcasts", r"interview", r"interviews", r"episode", r"ep\s*#?\d+",
+    r"host", r"guest", r"clips?", r"debate", r"debates", r"conversation",
+    r"talk\s+show", r"talks", r"rogan", r"jre", r"theo\s*von", r"flagrant",
+    r"schulz", r"williamson", r"modern\s*wisdom", r"diary\s+of\s+a\s+ceo", r"doac",
+    r"bartlett", r"lex\s*fridman", r"impaulsive", r"logan\s*paul", r"huberman",
+    r"shawn\s*ryan", r"patrick\s*bet", r"pbd", r"valuetainment", r"all-in",
+    r"all\s+in\s+pod", r"hormozi", r"bad\s*friends", r"bobby\s*lee", r"kill\s*tony",
+    r"shane\s*gillis", r"conan", r"smartless", r"hot\s*ones", r"peter\s*attia",
+    r"tim\s*ferriss", r"jocko", r"rich\s*roll", r"rhonda\s*patrick", r"lewis\s*howes",
+    r"mel\s*robbins", r"jay\s*shetty", r"tom\s*bilyeu", r"codie\s*sanchez",
+    r"dan\s*martell", r"david\s*senra", r"acquired", r"dwarkesh", r"bg2", r"a16z",
+    r"y\s*combinator", r"fireship", r"primetime", r"waveform", r"mkbhd",
+    r"club\s*shay\s*shay", r"shannon\s*sharpe", r"new\s*heights", r"kelce",
+    r"nightcap", r"bussin", r"comedian", r"founder", r"ceo", r"billionaire",
+    r"psychologist", r"neuroscientist", r"author", r"professor", r"mic", r"studio",
+    r"asked", r"explains", r"reveals", r"admits", r"breaks\s+down",
+]
+_LIBRARY_SIGNAL_TERMS = [re.escape(term) for term in sorted(get_podcast_signal_terms())]
+_PODCAST_SIGNAL_RE = re.compile(
+    r"\b(?:" + "|".join(_BASE_PODCAST_SIGNAL_TERMS + _LIBRARY_SIGNAL_TERMS) + r")\b",
     re.IGNORECASE,
 )
 
@@ -167,7 +210,7 @@ def extract_video_id(url: str | None, fallback_id: str | None = None) -> str:
 
 def normalize_hashtag(raw: str) -> str:
     cleaned = (raw or "").strip().lstrip("#").lower()
-    cleaned = re.sub(r"[^a-z0-9_]", "", cleaned)
+    cleaned = _NON_TAG_CHARS_RE.sub("", cleaned)
     return cleaned[:40]
 
 
@@ -175,7 +218,7 @@ def normalize_hashtags(items: list[str] | None) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
     for raw in items or []:
-        for part in re.split(r"[\s,]+", raw or ""):
+        for part in _SPLIT_TOKEN_RE.split(raw or ""):
             tag = normalize_hashtag(part)
             if tag and len(tag) >= 2 and tag not in seen:
                 seen.add(tag)
@@ -189,15 +232,14 @@ def normalize_handle(raw: str) -> tuple[str, str]:
     if not text:
         raise ValueError("Creator handle cannot be empty.")
 
-    if text.startswith("http://") or text.startswith("https://"):
+    if text.startswith(("http://", "https://")):
         validated = validate_youtube_url(text)
-        parsed = urlparse(validated)
-        path = parsed.path.rstrip("/")
-        m_handle = re.search(r"/@([A-Za-z0-9._-]{2,64})", path)
+        path = urlparse(validated).path.rstrip("/")
+        m_handle = _URL_HANDLE_RE.search(path)
         if m_handle:
             handle = m_handle.group(1)
             return f"@{handle}", f"https://www.youtube.com/@{handle}/shorts"
-        m_chan = re.search(r"/channel/(UC[A-Za-z0-9_-]{10,40})", path)
+        m_chan = _URL_CHANNEL_ID_RE.search(path)
         if m_chan:
             cid = m_chan.group(1)
             return cid, f"https://www.youtube.com/channel/{cid}/shorts"
@@ -224,11 +266,7 @@ def extract_hashtags_from_text(*texts: str | None) -> list[str]:
 
 
 def resolve_max_age_days(upload_window: str, max_age_days: int | None) -> int | None:
-    if upload_window == "custom":
-        return max_age_days
-    if max_age_days is not None and upload_window not in UPLOAD_WINDOW_DAYS:
-        return max_age_days
-    if max_age_days is not None:
+    if upload_window == "custom" or max_age_days is not None:
         return max_age_days
     return UPLOAD_WINDOW_DAYS.get(upload_window, 30)
 
@@ -395,6 +433,7 @@ def normalize_ydl_entry(
     width, height = _resolve_dimensions(entry)
     duration = int(round(float(entry.get("duration") or 0)))
     views = int(entry.get("view_count") or 0)
+    likes = int(entry.get("like_count") or 0)
     subs = int(entry.get("channel_follower_count") or 0)
     title = str(entry.get("title") or "Untitled").strip()[:300]
     description = str(entry.get("description") or "")[:2000]
@@ -428,7 +467,7 @@ def normalize_ydl_entry(
     language = str(entry.get("language") or "").strip().lower()
     raw_yt_tags = entry.get("tags")
     yt_tags = (
-        [normalize_hashtag(str(t)) for t in raw_yt_tags if normalize_hashtag(str(t))][:30]
+        [norm for t in raw_yt_tags if (norm := normalize_hashtag(str(t)))][:30]
         if isinstance(raw_yt_tags, list)
         else []
     )
@@ -441,6 +480,7 @@ def normalize_ydl_entry(
         "creator_name": creator,
         "creator_subscribers": subs,
         "views": views,
+        "like_count": likes,
         "views_per_day": views_per_day,
         "duration_sec": duration,
         "upload_date": upload_date_iso,
@@ -486,31 +526,34 @@ def is_podcast_hashtag_spam_hijack(
     item: dict[str, Any],
     *,
     source_mode: str = "",
-    queried_hashtags: list[str] | None = None,
+    queried_hashtags: list[str] | set[str] | frozenset[str] | None = None,
 ) -> bool:
     """Reject obvious viral hashtag-hijack spam when scanning podcast hashtags."""
     effective_mode = (source_mode or str(item.get("source_mode") or "")).lower()
     if effective_mode != "hashtag":
         return False
 
-    q_tags = {normalize_hashtag(t) for t in (queried_hashtags or []) if t}
-    item_tags = {normalize_hashtag(t) for t in (item.get("hashtags") or []) if t}
-    item_yt_tags = {normalize_hashtag(t) for t in (item.get("yt_tags") or []) if t}
-    all_tags = item_tags | item_yt_tags
-
+    q_tags = (
+        queried_hashtags
+        if isinstance(queried_hashtags, (set, frozenset))
+        else {norm for t in (queried_hashtags or []) if (norm := normalize_hashtag(t))}
+    )
+    item_tags = {norm for t in (item.get("hashtags") or []) if (norm := normalize_hashtag(t))}
     scanning_podcast = bool(q_tags & _PODCAST_HASHTAGS) or (
         not q_tags and bool(item_tags & _PODCAST_HASHTAGS)
     )
     if not scanning_podcast:
         return False
 
+    item_yt_tags = {norm for t in (item.get("yt_tags") or []) if (norm := normalize_hashtag(t))}
+    all_tags = item_tags | item_yt_tags
+
     # Classic Shorts hashtag hijack signature: #shortsfeed + #viral / #shortvideo,
     # or >= 3 generic viral/meme spam tags stuffed into a non-podcast clip.
     has_classic_hijack = "shortsfeed" in all_tags and (
         "viral" in all_tags or "shortvideo" in all_tags or "viralshorts" in all_tags
     )
-    spam_tag_hits = len(all_tags & _SPAM_HIJACK_TAGS)
-    if not has_classic_hijack and spam_tag_hits < 3:
+    if not has_classic_hijack and len(all_tags & _SPAM_HIJACK_TAGS) < 3:
         return False
 
     # Strip #hashtags from title & description before checking for real podcast/interview signal
@@ -518,9 +561,152 @@ def is_podcast_hashtag_spam_hijack(
     title_clean = _HASHTAG_RE.sub(" ", str(item.get("source_title") or ""))
     desc_clean = _HASHTAG_RE.sub(" ", str(item.get("description") or ""))
     creator = str(item.get("creator_name") or "")
-    signal_corpus = f"{title_clean} {creator} {desc_clean}"
+    return not bool(_PODCAST_SIGNAL_RE.search(f"{title_clean} {creator} {desc_clean}"))
 
-    return not bool(_PODCAST_SIGNAL_RE.search(signal_corpus))
+
+def compute_clip_score(
+    views_per_day: float,
+    outlier_ratio: float,
+    duration_sec: int,
+    age_days: float | None,
+    title: str,
+    width: int = 0,
+    height: int = 0,
+    likes: int = 0,
+    views: int = 0,
+) -> tuple[float, list[str]]:
+    """Velocity-first 0..100 'Perfect Clip Score' matching rust_core/src/scoring.rs.
+
+    Prioritizes daily velocity (`views_per_day`) and velocity-to-volume surge
+    over absolute cumulative view counts so fresh breakout Shorts decisively
+    outrank stale high-total-view clips.
+    """
+    pyo3_res = call_rust_clip_score(
+        views_per_day,
+        outlier_ratio,
+        duration_sec,
+        age_days,
+        title,
+        width=width,
+        height=height,
+        likes=likes,
+        views=views,
+    )
+    if pyo3_res is not None:
+        return pyo3_res
+
+    reasons: list[str] = []
+
+    # 1. Primary signal: Daily Velocity (0..42)
+    vel_score = (
+        max(0.0, min(42.0, math.log10(views_per_day + 1.0) / 5.7 * 42.0))
+        if views_per_day > 0
+        else 0.0
+    )
+    if views_per_day >= 100_000.0:
+        reasons.append(f"{views_per_day / 1000.0:.0f}K/d breakout velocity")
+    elif views_per_day >= 30_000.0:
+        reasons.append(f"{views_per_day / 1000.0:.0f}K/d velocity")
+
+    # 2. Breakout Velocity-to-Volume Surge (0..6)
+    daily_share = (views_per_day / views) if (views > 0 and views_per_day > 0) else 0.0
+    if views_per_day >= 15_000.0:
+        if daily_share >= 0.40:
+            surge_score = 6.0
+            reasons.append("breakout surge")
+        elif daily_share >= 0.20:
+            surge_score = 4.0
+        elif daily_share >= 0.10:
+            surge_score = 2.0
+        else:
+            surge_score = 0.0
+    else:
+        surge_score = 0.0
+
+    # 3. Outlier ratio (0..20)
+    ratio_score = (
+        max(0.0, min(20.0, math.log2(outlier_ratio + 1.0) / 3.5 * 20.0))
+        if outlier_ratio > 0
+        else 0.0
+    )
+    if outlier_ratio >= 3.0:
+        reasons.append(f"{outlier_ratio:.1f}x outlier")
+
+    # 4. Duration sweet spot (0..12)
+    if 24 <= duration_sec <= 48:
+        dur_score = 12.0
+        reasons.append(f"{duration_sec}s sweet spot")
+    elif 18 <= duration_sec <= 58:
+        dur_score = 9.0
+    elif 10 <= duration_sec <= 75:
+        dur_score = 5.0
+    else:
+        dur_score = 2.0
+
+    # 5. Recency momentum (0..8)
+    if age_days is None:
+        recency_score = 2.0
+    elif age_days <= 2.0:
+        recency_score = 8.0
+        if len(reasons) < 4:
+            reasons.append("fresh wave (<=2d)")
+    elif age_days <= 5.0:
+        recency_score = 6.5
+        if len(reasons) < 4:
+            reasons.append("rising wave (<=5d)")
+    elif age_days <= 10.0:
+        recency_score = 5.0
+    elif age_days <= 21.0:
+        recency_score = 3.0
+    else:
+        recency_score = 1.0
+
+    # 6. Hook & title structure (0..8)
+    clean_title = _HASHTAG_RE.sub(" ", title or "").strip()
+    hook_score = 1.0
+    if any(ch.isdigit() for ch in clean_title) or "$" in clean_title or "%" in clean_title:
+        hook_score += 2.5
+        if len(reasons) < 4:
+            reasons.append("number hook")
+    has_question = "?" in clean_title
+    has_trigger = bool(_HOOK_TRIGGER_RE.search(clean_title))
+    if has_question or has_trigger:
+        hook_score += 2.5
+        if len(reasons) < 4:
+            reasons.append("question hook" if has_question else "curiosity opener")
+    if 14 <= len(clean_title) <= 68:
+        hook_score += 1.5
+    if _PODCAST_SIGNAL_RE.search(clean_title):
+        hook_score += 0.5
+    if "—" in clean_title:
+        hook_score -= 1.5
+    hook_score = max(0.0, min(8.0, hook_score))
+
+    # 7. Production & engagement rate fit (0..4)
+    prod_score = 0.0
+    if height > width and height >= 1280:
+        prod_score += 2.0
+    elif height > width:
+        prod_score += 1.0
+    if views > 0 and likes > 0:
+        like_rate = likes / views
+        if like_rate >= 0.04:
+            prod_score += 2.0
+            if len(reasons) < 4:
+                reasons.append(f"{like_rate * 100.0:.1f}% like rate")
+        elif like_rate >= 0.02:
+            prod_score += 1.0
+    else:
+        prod_score += 1.0
+
+    total = max(
+        0.0,
+        min(
+            100.0,
+            vel_score + surge_score + ratio_score + dur_score + recency_score + hook_score + prod_score,
+        ),
+    )
+    return round(total, 1), reasons[:4]
 
 
 def evaluate_and_rank_candidates(
@@ -539,7 +725,33 @@ def evaluate_and_rank_candidates(
     source_mode: str = "",
     queried_hashtags: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Apply strict Shorts geometry, language/spam, recency, view-floor, duration, and ratio filters and rank."""
+    """Apply strict Shorts geometry, language/spam, recency, view-floor, duration, and Perfect Clip scoring."""
+    rust_res = call_rust(
+        "score_leads",
+        {
+            "candidates": candidates,
+            "shorts_only": shorts_only,
+            "max_age_days": max_age_days,
+            "min_views": min_views,
+            "min_ratio": min_ratio,
+            "duration_band": duration_band,
+            "sort_by": sort_by,
+            "exclude_terms": list(exclude_terms or []),
+            "max_results": max_results,
+            "creator_medians": dict(creator_medians or {}),
+            "english_only": english_only,
+            "source_mode": source_mode,
+            "queried_hashtags": list(queried_hashtags or []),
+        },
+    )
+    if (
+        isinstance(rust_res, dict)
+        and isinstance(rust_res.get("results"), list)
+        and isinstance(rust_res.get("rejected"), dict)
+    ):
+        cleaned_rej = {str(k): int(v) for k, v in rust_res["rejected"].items() if int(v or 0) > 0}
+        return rust_res["results"], cleaned_rej
+
     rejected: dict[str, int] = {
         "non_short": 0,
         "non_english": 0,
@@ -552,6 +764,13 @@ def evaluate_and_rank_candidates(
         "invalid": 0,
     }
     cleaned_excludes = [t.strip().lower() for t in (exclude_terms or []) if t and t.strip()]
+    normalized_queried_tags = frozenset(
+        norm for t in (queried_hashtags or []) if (norm := normalize_hashtag(t))
+    )
+    normalized_mode = source_mode.lower()
+    check_podcast_hijack = normalized_mode in ("", "hashtag") and (
+        not normalized_queried_tags or bool(normalized_queried_tags & _PODCAST_HASHTAGS)
+    )
 
     # Compute scan-cohort median views as a grounded fallback when creator subs are missing.
     valid_view_counts = [int(c.get("views") or 0) for c in candidates if int(c.get("views") or 0) > 0]
@@ -574,6 +793,7 @@ def evaluate_and_rank_candidates(
         width = int(item.get("width") or 0)
         height = int(item.get("height") or 0)
         views = int(item.get("views") or 0)
+        likes = int(item.get("like_count") or 0)
         age_days = item.get("age_days")
         is_short = bool(item.get("is_short"))
 
@@ -589,10 +809,10 @@ def evaluate_and_rank_candidates(
             continue
 
         # 3. Anti-hashtag-hijack spam filter (e.g. #podcast + #shortsfeed + #viral spam)
-        if is_podcast_hashtag_spam_hijack(
+        if check_podcast_hijack and is_podcast_hashtag_spam_hijack(
             item,
-            source_mode=source_mode,
-            queried_hashtags=queried_hashtags,
+            source_mode=normalized_mode,
+            queried_hashtags=normalized_queried_tags,
         ):
             rejected["spam_hijack"] += 1
             continue
@@ -638,19 +858,37 @@ def evaluate_and_rank_candidates(
             rejected["low_ratio"] += 1
             continue
 
+        views_per_day = float(item.get("views_per_day") or 0.0)
+        clip_score, clip_reasons = compute_clip_score(
+            views_per_day,
+            ratio,
+            duration,
+            age_days,
+            str(item.get("source_title") or ""),
+            width=width,
+            height=height,
+            likes=likes,
+            views=views,
+        )
+
         enriched = dict(item)
         enriched["outlier_ratio"] = ratio
+        enriched["clip_score"] = clip_score
+        enriched["clip_score_reasons"] = clip_reasons
+        enriched["clip_score_reasons_json"] = json.dumps(clip_reasons, ensure_ascii=False)
         survivors.append(enriched)
 
-    if sort_by == "outlier_ratio":
-        survivors.sort(key=lambda x: (x["outlier_ratio"], x["views_per_day"], x["views"]), reverse=True)
+    if sort_by == "clip_score":
+        survivors.sort(key=lambda x: (x["clip_score"], x["views_per_day"], x["outlier_ratio"]), reverse=True)
+    elif sort_by == "outlier_ratio":
+        survivors.sort(key=lambda x: (x["outlier_ratio"], x["views_per_day"], x["clip_score"]), reverse=True)
     elif sort_by == "views":
         survivors.sort(key=lambda x: (x["views"], x["views_per_day"]), reverse=True)
     elif sort_by == "newest":
         survivors.sort(key=lambda x: (x.get("upload_date") or "", x["views_per_day"]), reverse=True)
     else:
-        # velocity (views_per_day desc) — default
-        survivors.sort(key=lambda x: (x["views_per_day"], x["outlier_ratio"], x["views"]), reverse=True)
+        # velocity (views_per_day desc) — prioritize breakout daily velocity over raw totals
+        survivors.sort(key=lambda x: (x["views_per_day"], x["clip_score"], x["outlier_ratio"]), reverse=True)
 
     return survivors[:max_results], {k: v for k, v in rejected.items() if v > 0}
 
@@ -736,17 +974,24 @@ def _extract_flat_entries(
     return results
 
 
+_STAGE2_YDL_LOCAL = threading.local()
+
+
 def _hydrate_single_candidate(
     url: str,
     *,
     locale: str = "US",
     english_only: bool = True,
 ) -> dict[str, Any] | None:
-    opts = _base_ydl_opts(flat=False, locale=locale, english_only=english_only)
-    opts["noplaylist"] = True
+    pooled_ydl: yt_dlp.YoutubeDL | None = getattr(_STAGE2_YDL_LOCAL, "ydl", None)
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        if pooled_ydl is not None:
+            info = pooled_ydl.extract_info(url, download=False)
+        else:
+            opts = _base_ydl_opts(flat=False, locale=locale, english_only=english_only)
+            opts["noplaylist"] = True
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
         if info and info.get("entries"):
             info = next((e for e in info["entries"] if e), None)
         return info
@@ -759,19 +1004,18 @@ def _maybe_save_subtitles(url: str, video_id: str) -> str:
     if not video_id or not _VIDEO_ID_RE.match(video_id):
         return ""
     try:
-        opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "ignoreerrors": True,
-            "socket_timeout": YDL_SOCKET_TIMEOUT,
-            "writesubtitles": True,
-            "writeautomaticsub": True,
-            "subtitleslangs": ["en", "en-US", "en-orig"],
-            "subtitlesformat": "vtt",
-            "paths": {"home": str(settings.STORAGE_RAW_DIR)},
-            "outtmpl": {"subtitle": f"{video_id}.%(ext)s"},
-        }
+        opts = _base_ydl_opts(flat=False)
+        opts.update(
+            {
+                "noplaylist": True,
+                "writesubtitles": True,
+                "writeautomaticsub": True,
+                "subtitleslangs": ["en", "en-US", "en-orig"],
+                "subtitlesformat": "vtt",
+                "paths": {"home": str(settings.STORAGE_RAW_DIR)},
+                "outtmpl": {"subtitle": f"{video_id}.%(ext)s"},
+            }
+        )
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.extract_info(url, download=True)
         candidates = sorted(settings.STORAGE_RAW_DIR.glob(f"{video_id}*.vtt"))
@@ -806,6 +1050,20 @@ def inspect_single_youtube_url(url: str, *, fetch_subtitles: bool = True) -> dic
     subs = int(lead.get("creator_subscribers") or 0)
     views = int(lead.get("views") or 0)
     lead["outlier_ratio"] = round(views / max(subs, 100), 2)
+    score, reasons = compute_clip_score(
+        float(lead.get("views_per_day") or 0.0),
+        float(lead["outlier_ratio"]),
+        int(lead.get("duration_sec") or 0),
+        lead.get("age_days"),
+        str(lead.get("source_title") or ""),
+        width=int(lead.get("width") or 0),
+        height=int(lead.get("height") or 0),
+        likes=int(lead.get("like_count") or 0),
+        views=views,
+    )
+    lead["clip_score"] = score
+    lead["clip_score_reasons"] = reasons
+    lead["clip_score_reasons_json"] = json.dumps(reasons, ensure_ascii=False)
 
     sub_text = _maybe_save_subtitles(validated, lead.get("video_id", "")) if fetch_subtitles else ""
     desc = lead.get("description") or ""
@@ -880,14 +1138,6 @@ def _stage1_discover(
     candidate_budget = min(MAX_STAGE1_CANDIDATES, max(24, payload.max_results * 4))
     discovered_by_id: dict[str, dict[str, Any]] = {}
     creator_medians: dict[str, float] = {}
-    stage1_rejected: dict[str, int] = {
-        "non_short": 0,
-        "non_english": 0,
-        "duration_band": 0,
-        "low_views": 0,
-        "excluded_term": 0,
-        "low_ratio": 0,
-    }
 
     def record_entry(entry: dict[str, Any], tag: str | None = None, creator_key: str = "") -> None:
         raw_url = str(entry.get("url") or entry.get("webpage_url") or "")
@@ -920,30 +1170,29 @@ def _stage1_discover(
     if mode == "hashtag":
         tags: list[str] = parsed["hashtags"]
         per_tag = max(16, candidate_budget // max(len(tags), 1))
-        for tag in tags:
+
+        def _fetch_tag(tag: str) -> tuple[str, list[dict[str, Any]]]:
             feed_url = build_youtube_hashtag_shorts_url(
                 tag,
                 locale=locale,
                 english_only=english_only,
             )
-            entries = _extract_flat_entries(
+            tag_entries = _extract_flat_entries(
                 feed_url,
                 per_tag,
                 locale=locale,
                 english_only=english_only,
             )
             # Some yt-dlp versions reject query params on /hashtag/<tag>/shorts; fall back cleanly.
-            if not entries:
-                entries = _extract_flat_entries(
+            if not tag_entries:
+                tag_entries = _extract_flat_entries(
                     f"https://www.youtube.com/hashtag/{tag}/shorts",
                     per_tag,
                     locale=locale,
                     english_only=english_only,
                 )
-            for e in entries:
-                record_entry(e, tag=tag)
             # Sparse fallback: query YouTube Shorts-filtered search for #<tag>
-            if len(entries) < max(6, per_tag // 2):
+            if len(tag_entries) < max(6, per_tag // 2):
                 fallback_url = build_youtube_search_url(
                     f"#{tag}",
                     max_age,
@@ -964,8 +1213,18 @@ def _stage1_discover(
                         locale=locale,
                         english_only=english_only,
                     )
-                for e in fb_entries:
-                    record_entry(e, tag=tag)
+                tag_entries = [*tag_entries, *fb_entries]
+            return tag, tag_entries
+
+        if len(tags) > 1:
+            with ThreadPoolExecutor(max_workers=min(MAX_HYDRATE_WORKERS, len(tags))) as pool:
+                tag_batches = list(pool.map(_fetch_tag, tags))
+        else:
+            tag_batches = [_fetch_tag(t) for t in tags]
+
+        for tag, entries in tag_batches:
+            for e in entries:
+                record_entry(e, tag=tag)
 
     elif mode == "search":
         query: str = parsed["query"]
@@ -1002,27 +1261,20 @@ def _stage1_discover(
     elif mode == "channel_shorts":
         handles: list[tuple[str, str]] = parsed["handles"]
         per_handle = WATCHLIST_SHORTS_PER_HANDLE
+        hl_part = "&hl=en" if english_only else ""
 
         def _fetch_handle(item: tuple[str, str]) -> tuple[str, list[dict[str, Any]]]:
             display_handle, tab_url = item
             key = display_handle.lower()
-            hl_part = "&hl=en" if english_only else ""
-            localized_url = f"{tab_url}?gl={locale}{hl_part}"
+            alias = KNOWN_SHORTS_HANDLE_ALIASES.get(key)
             found_entries = _extract_flat_entries(
-                localized_url,
+                f"{tab_url}?gl={locale}{hl_part}",
                 per_handle,
                 locale=locale,
                 english_only=english_only,
             )
-            if not found_entries:
-                found_entries = _extract_flat_entries(
-                    tab_url,
-                    per_handle,
-                    locale=locale,
-                    english_only=english_only,
-                )
-            # Fall back to canonical active YouTube Shorts handle if the vanity handle 404s or has <5 Shorts.
-            alias = KNOWN_SHORTS_HANDLE_ALIASES.get(key)
+            # If the vanity handle has a known canonical Shorts alias and yielded <5 Shorts,
+            # jump directly to the canonical handle instead of wasting a retry on the broken URL.
             if alias and len(found_entries) < 5:
                 alias_base = f"https://www.youtube.com/{alias}/shorts"
                 alias_entries = _extract_flat_entries(
@@ -1040,6 +1292,13 @@ def _stage1_discover(
                     )
                 if len(alias_entries) > len(found_entries):
                     found_entries = alias_entries
+            elif not found_entries:
+                found_entries = _extract_flat_entries(
+                    tab_url,
+                    per_handle,
+                    locale=locale,
+                    english_only=english_only,
+                )
             return key, found_entries
 
         if len(handles) > 1:
@@ -1059,20 +1318,86 @@ def _stage1_discover(
             for e in entries:
                 record_entry(e, creator_key=key)
 
-    # Pre-filter obvious Stage 1 rejects before spending Stage 2 hydration calls.
-    cleaned_excludes = [t.strip().lower() for t in payload.exclude_terms if t and t.strip()]
+    stage2_queue, cleaned_stage1_rejected = filter_stage1_candidates(
+        list(discovered_by_id.values()),
+        existing_video_ids=existing_video_ids,
+        shorts_only=payload.shorts_only,
+        duration_band=payload.duration_band,
+        english_only=english_only,
+        exclude_terms=list(payload.exclude_terms or []),
+        min_views=payload.min_views,
+        min_ratio=payload.min_ratio,
+        mode=mode,
+        creator_medians=creator_medians,
+        candidate_budget=candidate_budget,
+    )
+    return stage2_queue, creator_medians, cleaned_stage1_rejected
+
+
+def filter_stage1_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    existing_video_ids: set[str] | None = None,
+    shorts_only: bool = True,
+    duration_band: str = "sweet_spot",
+    english_only: bool = True,
+    exclude_terms: list[str] | None = None,
+    min_views: int = 50_000,
+    min_ratio: float = 2.0,
+    mode: str = "",
+    creator_medians: dict[str, float] | None = None,
+    candidate_budget: int = MAX_STAGE1_CANDIDATES,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Pre-filter Stage-1 flat candidates (Rust/PyO3 accelerated with Python fallback)."""
+    existing = existing_video_ids or set()
+    medians = creator_medians or {}
+
+    rust_res = call_rust(
+        "filter_stage1",
+        {
+            "candidates": candidates,
+            "existing_video_ids": list(existing),
+            "shorts_only": shorts_only,
+            "duration_band": duration_band,
+            "english_only": english_only,
+            "exclude_terms": list(exclude_terms or []),
+            "min_views": min_views,
+            "min_ratio": min_ratio,
+            "mode": mode,
+            "creator_medians": dict(medians),
+            "candidate_budget": candidate_budget,
+        },
+    )
+    if (
+        isinstance(rust_res, dict)
+        and isinstance(rust_res.get("candidates"), list)
+        and isinstance(rust_res.get("rejected"), dict)
+    ):
+        cleaned_rej = {str(k): int(v) for k, v in rust_res["rejected"].items() if int(v or 0) > 0}
+        return rust_res["candidates"], cleaned_rej
+
+    stage1_rejected: dict[str, int] = {
+        "non_short": 0,
+        "duration_band": 0,
+        "non_english": 0,
+        "excluded_term": 0,
+        "low_views": 0,
+        "low_ratio": 0,
+    }
+    cleaned_excludes = [t.strip().lower() for t in (exclude_terms or []) if t and t.strip()]
     stage2_candidates: list[dict[str, Any]] = []
-    for vid, cand in discovered_by_id.items():
-        if vid in existing_video_ids:
+    for cand in candidates:
+        vid = str(cand.get("video_id") or "")
+        if vid and vid in existing:
             continue
         flat_dur = cand.get("flat_duration")
         if flat_dur is not None:
             try:
                 dur_int = int(round(float(flat_dur)))
-                if payload.shorts_only and dur_int > 180:
+                if shorts_only and dur_int > 180:
                     stage1_rejected["non_short"] += 1
                     continue
-                if dur_int > 0 and not matches_duration_band(dur_int, payload.duration_band):
+                if dur_int > 0 and not matches_duration_band(dur_int, duration_band):
                     stage1_rejected["duration_band"] += 1
                     continue
             except (ValueError, TypeError):
@@ -1093,21 +1418,21 @@ def _stage1_discover(
         if flat_views is not None:
             try:
                 fv = int(flat_views)
-                if fv < payload.min_views:
+                if fv < min_views:
                     stage1_rejected["low_views"] += 1
                     continue
                 ck = str(cand.get("creator_key") or "").lower()
-                if mode == "channel_shorts" and ck in creator_medians and creator_medians[ck] > 0:
-                    est_ratio = fv / max(creator_medians[ck], 100.0)
-                    if payload.min_ratio > 0 and est_ratio < payload.min_ratio * 0.95:
+                if mode == "channel_shorts" and ck in medians and medians[ck] > 0:
+                    est_ratio = fv / max(medians[ck], 100.0)
+                    if min_ratio > 0 and est_ratio < min_ratio * 0.95:
                         stage1_rejected["low_ratio"] += 1
                         continue
             except (ValueError, TypeError):
                 pass
-        cand["_est_ratio"] = est_ratio
-        stage2_candidates.append(cand)
+        enriched = dict(cand)
+        enriched["_est_ratio"] = est_ratio
+        stage2_candidates.append(enriched)
 
-    # For multi-handle watchlist scans, prioritize the highest estimated outlier ratios across all handles.
     if mode == "channel_shorts":
         stage2_candidates.sort(
             key=lambda c: (
@@ -1118,9 +1443,8 @@ def _stage1_discover(
             reverse=True,
         )
 
-    stage2_queue = stage2_candidates[:candidate_budget]
     cleaned_stage1_rejected = {k: v for k, v in stage1_rejected.items() if v > 0}
-    return stage2_queue, creator_medians, cleaned_stage1_rejected
+    return stage2_candidates[:candidate_budget], cleaned_stage1_rejected
 
 
 def run_discovery_pipeline(
@@ -1163,8 +1487,18 @@ def run_discovery_pipeline(
     hydrated: list[dict[str, Any]] = []
     checked = 0
     now_utc = datetime.now(UTC)
+    created_ydls: list[yt_dlp.YoutubeDL] = []
+    ydl_lock = threading.Lock()
+    hydrate_opts = _base_ydl_opts(flat=False, locale=locale, english_only=english_only)
+    hydrate_opts["noplaylist"] = True
 
     def worker(cand: dict[str, Any]) -> dict[str, Any] | None:
+        # Lazily initialize one reusable YoutubeDL instance per worker thread (reuses TLS + extractors).
+        if getattr(_STAGE2_YDL_LOCAL, "ydl", None) is None:
+            instance = yt_dlp.YoutubeDL(dict(hydrate_opts))
+            _STAGE2_YDL_LOCAL.ydl = instance
+            with ydl_lock:
+                created_ydls.append(instance)
         raw = _hydrate_single_candidate(
             cand["url"],
             locale=locale,
@@ -1180,18 +1514,26 @@ def run_discovery_pipeline(
             now_utc=now_utc,
         )
 
-    with ThreadPoolExecutor(max_workers=MAX_HYDRATE_WORKERS) as pool:
-        futures = [pool.submit(worker, cand) for cand in stage2_queue]
-        for fut in as_completed(futures):
-            checked += 1
+    try:
+        with ThreadPoolExecutor(max_workers=MAX_HYDRATE_WORKERS) as pool:
+            futures = [pool.submit(worker, cand) for cand in stage2_queue]
+            for fut in as_completed(futures):
+                checked += 1
+                try:
+                    item = fut.result()
+                    if item is not None:
+                        hydrated.append(item)
+                except Exception:
+                    pass
+                if on_progress:
+                    on_progress(f"Scanning {label}", checked, total_candidates, len(hydrated))
+    finally:
+        for instance in created_ydls:
             try:
-                item = fut.result()
-                if item is not None:
-                    hydrated.append(item)
+                instance.close()
             except Exception:
                 pass
-            if on_progress:
-                on_progress(f"Scanning {label}", checked, total_candidates, len(hydrated))
+        _STAGE2_YDL_LOCAL.ydl = None
 
     # If channel_shorts flat extraction didn't include view counts, compute creator median from hydrated results.
     if mode == "channel_shorts":
@@ -1233,6 +1575,71 @@ def run_discovery_pipeline(
 
 # ------------------------------------------------------- DB upsert helper ---
 
+def _apply_lead_updates(
+    existing: OutlierLead,
+    data: dict[str, Any],
+    video_id: str,
+    hashtags_json: str,
+) -> None:
+    existing.video_id = video_id or existing.video_id
+    existing.source_title = str(data.get("source_title") or existing.source_title)[:300]
+    existing.creator_name = str(data.get("creator_name") or existing.creator_name)[:120]
+    existing.creator_subscribers = int(data.get("creator_subscribers") or existing.creator_subscribers)
+    existing.views = int(data.get("views") or existing.views)
+    existing.views_per_day = float(data.get("views_per_day") or existing.views_per_day)
+    existing.outlier_ratio = float(data.get("outlier_ratio") or existing.outlier_ratio)
+    if data.get("clip_score") is not None:
+        existing.clip_score = float(data["clip_score"])
+    if data.get("clip_score_reasons_json") is not None:
+        existing.clip_score_reasons_json = str(data["clip_score_reasons_json"])
+    elif isinstance(data.get("clip_score_reasons"), list):
+        existing.clip_score_reasons_json = json.dumps(data["clip_score_reasons"], ensure_ascii=False)
+    existing.duration_sec = int(data.get("duration_sec") or existing.duration_sec)
+    existing.upload_date = str(data.get("upload_date") or existing.upload_date)[:16]
+    existing.hashtags_json = hashtags_json
+    existing.thumbnail_url = str(data.get("thumbnail_url") or existing.thumbnail_url)[:500]
+    existing.is_short = bool(data.get("is_short", existing.is_short))
+    existing.width = int(data.get("width") or existing.width)
+    existing.height = int(data.get("height") or existing.height)
+    if data.get("transcript_or_notes") and not existing.transcript_or_notes:
+        existing.transcript_or_notes = str(data["transcript_or_notes"])
+
+
+def _build_new_lead(
+    channel_id: int,
+    url: str,
+    video_id: str,
+    hashtags_json: str,
+    data: dict[str, Any],
+) -> OutlierLead:
+    reasons_json = data.get("clip_score_reasons_json")
+    if reasons_json is None:
+        reasons_json = json.dumps(data.get("clip_score_reasons") or [], ensure_ascii=False)
+    return OutlierLead(
+        channel_id=channel_id,
+        platform=str(data.get("platform") or "youtube_shorts")[:32],
+        source_url=url,
+        video_id=video_id[:32],
+        source_title=str(data.get("source_title") or "Untitled")[:300],
+        creator_name=str(data.get("creator_name") or "")[:120],
+        creator_subscribers=int(data.get("creator_subscribers") or 0),
+        views=int(data.get("views") or 0),
+        views_per_day=float(data.get("views_per_day") or 0.0),
+        outlier_ratio=float(data.get("outlier_ratio") or 0.0),
+        clip_score=float(data.get("clip_score") or 0.0),
+        clip_score_reasons_json=str(reasons_json),
+        duration_sec=int(data.get("duration_sec") or 0),
+        upload_date=str(data.get("upload_date") or "")[:16],
+        hashtags_json=hashtags_json,
+        source_mode=str(data.get("source_mode") or "search")[:32],
+        thumbnail_url=str(data.get("thumbnail_url") or "")[:500],
+        is_short=bool(data.get("is_short", True)),
+        width=int(data.get("width") or 0),
+        height=int(data.get("height") or 0),
+        transcript_or_notes=str(data.get("transcript_or_notes") or ""),
+    )
+
+
 def upsert_lead_record(
     db,
     channel_id: int,
@@ -1255,51 +1662,14 @@ def upsert_lead_record(
             )
         )
 
-    hashtags_json = data.get("hashtags_json")
-    if not hashtags_json:
-        hashtags_json = json.dumps(data.get("hashtags") or [], ensure_ascii=False)
+    hashtags_json = data.get("hashtags_json") or json.dumps(data.get("hashtags") or [], ensure_ascii=False)
 
     if existing is not None:
         if update_existing:
-            existing.video_id = video_id or existing.video_id
-            existing.source_title = str(data.get("source_title") or existing.source_title)[:300]
-            existing.creator_name = str(data.get("creator_name") or existing.creator_name)[:120]
-            existing.creator_subscribers = int(data.get("creator_subscribers") or existing.creator_subscribers)
-            existing.views = int(data.get("views") or existing.views)
-            existing.views_per_day = float(data.get("views_per_day") or existing.views_per_day)
-            existing.outlier_ratio = float(data.get("outlier_ratio") or existing.outlier_ratio)
-            existing.duration_sec = int(data.get("duration_sec") or existing.duration_sec)
-            existing.upload_date = str(data.get("upload_date") or existing.upload_date)[:16]
-            existing.hashtags_json = hashtags_json
-            existing.thumbnail_url = str(data.get("thumbnail_url") or existing.thumbnail_url)[:500]
-            existing.is_short = bool(data.get("is_short", existing.is_short))
-            existing.width = int(data.get("width") or existing.width)
-            existing.height = int(data.get("height") or existing.height)
-            if data.get("transcript_or_notes") and not existing.transcript_or_notes:
-                existing.transcript_or_notes = str(data["transcript_or_notes"])
+            _apply_lead_updates(existing, data, video_id, hashtags_json)
         return existing, False
 
-    lead = OutlierLead(
-        channel_id=channel_id,
-        platform=str(data.get("platform") or "youtube_shorts")[:32],
-        source_url=url,
-        video_id=video_id[:32],
-        source_title=str(data.get("source_title") or "Untitled")[:300],
-        creator_name=str(data.get("creator_name") or "")[:120],
-        creator_subscribers=int(data.get("creator_subscribers") or 0),
-        views=int(data.get("views") or 0),
-        views_per_day=float(data.get("views_per_day") or 0.0),
-        outlier_ratio=float(data.get("outlier_ratio") or 0.0),
-        duration_sec=int(data.get("duration_sec") or 0),
-        upload_date=str(data.get("upload_date") or "")[:16],
-        hashtags_json=hashtags_json,
-        source_mode=str(data.get("source_mode") or "search")[:32],
-        thumbnail_url=str(data.get("thumbnail_url") or "")[:500],
-        is_short=bool(data.get("is_short", True)),
-        width=int(data.get("width") or 0),
-        height=int(data.get("height") or 0),
-        transcript_or_notes=str(data.get("transcript_or_notes") or ""),
-    )
+    lead = _build_new_lead(channel_id, url, video_id, hashtags_json, data)
     db.add(lead)
     return lead, True
 
@@ -1310,17 +1680,58 @@ def persist_scan_results(
     *,
     update_existing: bool = False,
 ) -> tuple[int, int]:
-    """Commit all leads in a single short-lived SQLite transaction AFTER scraping completes."""
+    """Commit all leads in a single short-lived SQLite transaction with 1 batched dedup lookup."""
+    if not leads:
+        return 0, 0
     db = SessionLocal()
     created = 0
     skipped = 0
     try:
+        prepared: list[tuple[str, str, str, dict[str, Any]]] = []
+        urls: set[str] = set()
+        vids: set[str] = set()
         for item in leads:
-            lead, is_new = upsert_lead_record(db, channel_id, item, update_existing=update_existing)
-            if lead is not None and is_new:
-                created += 1
-            else:
+            url = normalize_url(item.get("source_url"))
+            if not url or len(url) > 500:
                 skipped += 1
+                continue
+            vid = extract_video_id(url, str(item.get("video_id") or ""))
+            hjson = item.get("hashtags_json") or json.dumps(item.get("hashtags") or [], ensure_ascii=False)
+            prepared.append((url, vid, hjson, item))
+            urls.add(url)
+            if vid:
+                vids.add(vid)
+
+        by_url: dict[str, OutlierLead] = {}
+        by_vid: dict[str, OutlierLead] = {}
+        if urls or vids:
+            conditions = []
+            if urls:
+                conditions.append(OutlierLead.source_url.in_(urls))
+            if vids:
+                conditions.append(
+                    (OutlierLead.channel_id == channel_id) & (OutlierLead.video_id.in_(vids))
+                )
+            pred = conditions[0] if len(conditions) == 1 else (conditions[0] | conditions[1])
+            for row in db.scalars(select(OutlierLead).where(pred)).all():
+                by_url[row.source_url] = row
+                if row.channel_id == channel_id and row.video_id:
+                    by_vid[row.video_id] = row
+
+        for url, vid, hjson, item in prepared:
+            existing = by_url.get(url) or (by_vid.get(vid) if vid else None)
+            if existing is not None:
+                if update_existing:
+                    _apply_lead_updates(existing, item, vid, hjson)
+                skipped += 1
+                continue
+            lead = _build_new_lead(channel_id, url, vid, hjson, item)
+            db.add(lead)
+            by_url[url] = lead
+            if vid:
+                by_vid[vid] = lead
+            created += 1
+
         db.commit()
     finally:
         db.close()

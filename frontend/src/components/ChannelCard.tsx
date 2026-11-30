@@ -55,12 +55,14 @@ export default function ChannelCard({
     latest_metric?.studio_stayed_to_watch_pct,
   ]);
 
-  const run = async (task: () => Promise<unknown>) => {
+  const run = async (task: () => Promise<unknown>, opts?: { refreshChart?: boolean }) => {
     setBusy(true);
     setError(null);
     try {
       await task();
-      setChartRefreshKey((k) => k + 1);
+      if (opts?.refreshChart) {
+        setChartRefreshKey((k) => k + 1);
+      }
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -191,16 +193,18 @@ export default function ChannelCard({
             isDisabled={busy}
             icon={<Save size={14} />}
             onClick={() =>
-              void run(() =>
-                apiFetch("/api/analytics/studio-entry", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    channel_id: channel.id,
-                    date: latest_metric?.date ?? new Date().toISOString().slice(0, 10),
-                    returning_viewers: returning === "" ? null : Number(returning),
-                    stayed_to_watch_pct: stayed === "" ? null : Number(stayed),
+              void run(
+                () =>
+                  apiFetch("/api/analytics/studio-entry", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      channel_id: channel.id,
+                      date: latest_metric?.date ?? new Date().toISOString().slice(0, 10),
+                      returning_viewers: returning === "" ? null : Number(returning),
+                      stayed_to_watch_pct: stayed === "" ? null : Number(stayed),
+                    }),
                   }),
-                })
+                { refreshChart: true }
               )
             }
           />
@@ -212,11 +216,13 @@ export default function ChannelCard({
             isLoading={busy}
             icon={<RefreshCw size={14} />}
             onClick={() =>
-              void run(() =>
-                apiFetch("/api/analytics/sync", {
-                  method: "POST",
-                  body: JSON.stringify({ channel_id: channel.id, days: 30 }),
-                })
+              void run(
+                () =>
+                  apiFetch("/api/analytics/sync", {
+                    method: "POST",
+                    body: JSON.stringify({ channel_id: channel.id, days: 30 }),
+                  }),
+                { refreshChart: true }
               )
             }
           />

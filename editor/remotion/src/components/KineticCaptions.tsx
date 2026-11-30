@@ -1,10 +1,9 @@
-import type { CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import type { CaptionWord, ThemeData } from "../types";
 import { SAFE_ZONE } from "../constants";
 
 const TARGET_WORDS = 3;
-const MAX_WORDS = 4;
 const HARD_MAX_WORDS = 5;
 const MIN_HOLD_SEC = 0.45;
 const MAX_WPS = 3.5;
@@ -104,7 +103,7 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const time = frame / fps;
-  const groups = chunk(words);
+  const groups = useMemo(() => chunk(words), [words]);
   const pillBg = theme.caption_bg || "rgba(15, 23, 42, 0.85)";
 
   const container: CSSProperties = {
@@ -137,15 +136,16 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
               bottom: 0,
               display: "inline-flex",
               flexWrap: "wrap",
+              alignItems: "baseline",
               justifyContent: "center",
-              gap: "0 10px",
+              gap: "6px 18px",
               opacity: visible ? fade : 0,
               fontSize: 56,
               fontWeight: 900,
               lineHeight: 1.2,
               color: theme.text_color,
               background: pillBg,
-              padding: "10px 20px",
+              padding: "10px 22px",
               borderRadius: 14,
               textShadow: "0 2px 8px rgba(0,0,0,0.8)",
               maxWidth: "100%",
@@ -153,17 +153,20 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
           >
             {group.words.map((word, wordIndex) => {
               const active = time >= word.start && time <= word.end;
+              const label = word.word.trim();
               return (
                 <span
                   key={wordIndex}
                   style={{
                     display: "inline-block",
-                    whiteSpace: "pre",
+                    padding: "0 2px",
+                    whiteSpace: "nowrap",
                     color: active ? theme.accent_color : theme.text_color,
                     transform: active ? "scale(1.06)" : "scale(1)",
+                    transformOrigin: "center bottom",
                   }}
                 >
-                  {word.word}
+                  {label}
                 </span>
               );
             })}

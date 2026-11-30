@@ -3,11 +3,14 @@ import test from "node:test";
 import {
   DEFAULT_EXCLUDE_INPUT,
   WATCHLIST_PACKS,
+  filterPodcastLibrary,
   formatCompactNumber,
+  formatPodcastCategoryLabel,
   formatRejectionSummary,
   formatRelativeAge,
   formatVelocity,
   getChannelPreset,
+  getClipScoreTone,
   isSafeHttpUrl,
   mergeChipInput,
   normalizeHandleChip,
@@ -81,4 +84,21 @@ test("formatting helpers handle velocity, compact views, relative age, safe URLs
     formatRejectionSummary({ non_short: 4, non_english: 3, spam_hijack: 2, too_old: 1, low_views: 0 }),
     "4 non-Short / 16:9 · 3 non-English / regional · 2 hashtag spam · 1 too old"
   );
+});
+
+test("clip score tone and podcast library filtering helpers work cleanly", () => {
+  assert.equal(getClipScoreTone(84.2), "ok");
+  assert.equal(getClipScoreTone(66.5), "signal");
+  assert.equal(getClipScoreTone(45.0), "warn");
+  assert.equal(getClipScoreTone(0), "neutral");
+  assert.equal(formatPodcastCategoryLabel("ai_tech"), "AI & Tech");
+
+  const sample = [
+    { name: "Modern Wisdom", handle: "@ChrisWilliamson", host: "Chris Williamson", category: "flagship" },
+    { name: "Huberman Lab", handle: "@hubermanlab", host: "Andrew Huberman", category: "science" },
+    { name: "All-In Podcast", handle: "@allin", host: "Chamath & Friedberg", category: "business" },
+  ];
+  assert.equal(filterPodcastLibrary(sample, "science", "").length, 1);
+  assert.equal(filterPodcastLibrary(sample, "all", "chamath")[0].handle, "@allin");
+  assert.equal(filterPodcastLibrary(sample, "flagship", "huberman").length, 0);
 });

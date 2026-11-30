@@ -43,12 +43,22 @@ def _rate_per_1k(count: int, views: int) -> float:
     return (float(max(count, 0)) / float(max(views, 1))) * 1000.0
 
 
+def _has_synced_metrics(clip: ClipQueue) -> bool:
+    """True once a published clip has non-zero synced analytics (prevents false 0-view flops)."""
+    return (
+        int(clip.clip_views or 0) > 0
+        or float(clip.clip_apv_pct or 0.0) > 0.0
+        or int(clip.clip_shares or 0) > 0
+        or int(clip.clip_likes or 0) > 0
+    )
+
+
 def compute_channel_baseline(
     clips: Sequence[ClipQueue],
     *,
     now: datetime | None = None,
 ) -> PostmortemBaselineOut:
-    """Compute last-30 published clip medians excluding clips younger than 72 hours."""
+    """Compute last-30 published clip medians excluding clips younger than 72 hours or unsynced."""
     ref_now = _as_utc(now) or datetime.now(UTC)
     cutoff = ref_now - timedelta(hours=MATURITY_HOURS)
 
@@ -58,6 +68,8 @@ def compute_channel_baseline(
             continue
         pub = _as_utc(clip.published_at)
         if pub is None or pub > cutoff:
+            continue
+        if not _has_synced_metrics(clip):
             continue
         mature.append(clip)
 
@@ -136,7 +148,7 @@ def classify_clip_against_baseline(
 
 def build_hit_remix_prompt(channel: Channel, clip: ClipQueue, times_normal: float) -> str:
     shape = clip.hook_shape or "proven winning hook"
-    engine = clip.engine_used or ("hyperframes" if channel.slug == "bytecutsfm" else "remotion")
+    engine = clip.engine_used or ("hyperframes" if channel.slug == "bytecutsfm" else "pulsecut")
     lead_tag = clip.lead_id or clip.id
     return f"""CHANNEL: {channel.name} ({channel.slug})
 WINNING CLIP: #{clip.id} — "{clip.title}" ({times_normal:.2f}x channel median | {clip.clip_views:,} views | {clip.clip_apv_pct:.1f}% APV)
@@ -380,6 +392,10 @@ def run_channel_postmortem(
     neutrals_count = 0
 
     for clip in targets:
+        if not _has_synced_metrics(clip):
+            # Never falsely classify an unsynced 0-view upload as a flop; keep pending until synced.
+            continue
+
         classification, times_normal, shares_vs_normal, note = classify_clip_against_baseline(
             views=int(clip.clip_views or 0),
             shares=int(clip.clip_shares or 0),
@@ -457,6 +473,11 @@ def get_channel_postmortem_overview(
         status = clip.postmortem_status or "pending"
         if status == "pending":
             if pub is not None and pub <= cutoff:
+                pending_note = (
+                    "Ready for Day-3 check (>= 72h since publish)."
+                    if _has_synced_metrics(clip)
+                    else "Awaiting YouTube Analytics sync (views = 0) — click Sync before Day-3 check."
+                )
                 ready_for_review.append(
                     _serialize_clip_result(
                         channel,
@@ -464,7 +485,7 @@ def get_channel_postmortem_overview(
                         baseline=baseline,
                         top_hits=top_hits,
                         now=ref_now,
-                        note="Ready for Day-3 check (>= 72h since publish).",
+                        note=pending_note,
                     )
                 )
         elif status in {"hit", "flop", "neutral"} and len(recent_evaluated) < 12:
