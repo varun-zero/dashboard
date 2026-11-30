@@ -72,6 +72,12 @@ export interface HealthStatus {
   ok: boolean;
   app: string;
   client_secrets_present: boolean;
+  pulsecut_available: boolean;
+}
+
+export interface PulseCutOpenResult {
+  status: "opened";
+  project_path: string;
 }
 
 export type SourceMode = "hashtag" | "search" | "channel_shorts" | "url";

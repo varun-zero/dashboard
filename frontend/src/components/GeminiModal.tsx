@@ -29,6 +29,15 @@ export default function GeminiModal({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const skillSlug =
+    packet.match(/^@([\w-]+)-shorts-auditor-v2/m)?.[1] ??
+    clip?.local_file_path?.split(/[\\/]/).pop()?.split("_")[0] ??
+    "castcutsfm";
+  const videoFileName = clip?.local_file_path?.split(/[\\/]/).pop() ?? null;
+  const mp4Url = videoFileName
+    ? `${API_BASE}/media/${encodeURIComponent(videoFileName)}`
+    : null;
+
   useEffect(() => {
     if (!clip) return;
     let mounted = true;
@@ -126,6 +135,9 @@ export default function GeminiModal({
                 isDisabled={!packet || loading}
               />
             </HStack>
+            <Text type="supporting" color="secondary" className="font-mono text-[10px]">
+              Attach BOTH the .mp4 and _contact_sheet.jpg in Gemini chat and tag @{skillSlug}-shorts-auditor-v2.
+            </Text>
             <Textarea
               id="gemini-packet"
               readOnly
@@ -141,13 +153,24 @@ export default function GeminiModal({
                   <Text type="supporting" weight="medium" color="secondary">
                     Visual QC contact sheet
                   </Text>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    label="Download contact sheet"
-                    icon={<Download size={14} />}
-                    href={`${API_BASE}${clip.contact_sheet_url}`}
-                  />
+                  <HStack gap={2}>
+                    {mp4Url ? (
+                      <a
+                        href={mp4Url}
+                        download
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-signal/40 bg-signal-soft px-3 text-[11px] font-medium text-signal hover:bg-signal/10"
+                      >
+                        <Download size={14} /> Download MP4
+                      </a>
+                    ) : null}
+                    <a
+                      href={`${API_BASE}${clip.contact_sheet_url}`}
+                      download
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-hairline bg-surface px-3 text-[11px] font-medium text-ink hover:bg-hover"
+                    >
+                      <Download size={14} /> Download Contact Sheet
+                    </a>
+                  </HStack>
                 </HStack>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img

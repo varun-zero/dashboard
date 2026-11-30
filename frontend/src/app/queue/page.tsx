@@ -10,6 +10,7 @@ import {
   Sparkles,
   Trash2,
   UploadCloud,
+  ExternalLink,
 } from "lucide-react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -38,7 +39,15 @@ import {
   Textarea,
   formatTime,
 } from "@/components/ui";
-import type { Channel, Clip, LocalFile, MediaProbe, UploadResult } from "@/types";
+import type {
+  Channel,
+  Clip,
+  HealthStatus,
+  LocalFile,
+  MediaProbe,
+  PulseCutOpenResult,
+  UploadResult,
+} from "@/types";
 
 export default function QueuePage() {
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -57,18 +66,21 @@ export default function QueuePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pulsecutAvailable, setPulsecutAvailable] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [chans, clipList, files] = await Promise.all([
+      const [chans, clipList, files, health] = await Promise.all([
         apiFetch<Channel[]>("/api/channels"),
         apiFetch<Clip[]>("/api/queue/clips"),
         apiFetch<LocalFile[]>("/api/queue/local-files"),
+        apiFetch<HealthStatus>("/api/health"),
       ]);
       setChannels(chans);
       setClips(clipList);
       setLocalFiles(files);
+      setPulsecutAvailable(Boolean(health.pulsecut_available));
       setChannelId((current) => current ?? chans[0]?.id ?? null);
       setSelectedId((current) => current ?? clipList[0]?.id ?? null);
       setError(null);
@@ -189,6 +201,16 @@ export default function QueuePage() {
 
   const remove = (clip: Clip) =>
     run(() => apiFetch(`/api/queue/clips/${clip.id}`, { method: "DELETE" }), "Clip removed.");
+
+  const openInPulseCut = (clip: Clip) =>
+    run(
+      () =>
+        apiFetch<PulseCutOpenResult>(
+          `/api/queue/clips/${clip.id}/open-in-pulsecut`,
+          { method: "POST" }
+        ),
+      (result) => `Opened in PulseCut: ${result.project_path}`
+    );
 
   return (
     <>
@@ -319,10 +341,11 @@ export default function QueuePage() {
                     const isSelected = selectedId === clip.id;
                     return (
                       <li key={clip.id}>
+                        <div className="flex items-start">
                         <button
                           type="button"
                           onClick={() => setSelectedId(clip.id)}
-                          className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors ${
+                          className={`flex min-w-0 flex-1 items-start gap-2.5 px-4 py-3 text-left transition-colors ${
                             isSelected ? "bg-hover" : "hover:bg-subtle"
                           }`}
                         >
@@ -358,6 +381,22 @@ export default function QueuePage() {
                             <CalendarClock size={14} className="mt-0.5 shrink-0 text-signal" />
                           )}
                         </button>
+                        {pulsecutAvailable && clip.local_file_path ? (
+                          <button
+                            type="button"
+                            title="Open in PulseCut"
+                            aria-label="Open in PulseCut"
+                            disabled={busy}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openInPulseCut(clip);
+                            }}
+                            className="m-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-surface text-secondary transition-colors hover:border-signal/40 hover:text-signal disabled:opacity-50"
+                          >
+                            <ExternalLink size={14} />
+                          </button>
+                        ) : null}
+                        </div>
                       </li>
                     );
                   })}

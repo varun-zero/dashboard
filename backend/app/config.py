@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     # Manual upload gate. Keep false during Week 1 ramp-up.
     AUTO_PUBLISH_ENABLED: bool = False
 
+    # Optional PulseCut rendering backend (relative to repo root by default).
+    PULSECUT_ROOT: str = "../pulsecut"
+
     # Maximum accepted local edit upload size (500 MB)
     MAX_UPLOAD_BYTES: int = 500 * 1024 * 1024
 

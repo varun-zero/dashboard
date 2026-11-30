@@ -115,6 +115,14 @@ def render_spec(spec: EditSpec, *, strict: bool = False) -> Path:
     out_mp4 = READY_DIR / f"{render_ready_spec.resolved_basename()}.mp4"
     if render_ready_spec.engine == "remotion":
         render_with_remotion(render_ready_spec, out_mp4)
+    elif render_ready_spec.engine == "pulsecut":
+        from editor.pipeline.pulsecut_engine import project_path_for, render_with_pulsecut
+
+        render_with_pulsecut(
+            render_ready_spec,
+            out_mp4,
+            project_path_for(render_ready_spec),
+        )
     else:
         render_with_hyperframes(render_ready_spec, out_mp4)
     print(f"[render] {render_ready_spec.engine} -> {out_mp4}")
@@ -136,7 +144,7 @@ def _common_prep_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lead", required=True, help="Lead id (e.g. 001)")
     parser.add_argument("--source", required=True, help="Source video path")
     parser.add_argument("--secondary", help="Optional second video for split_screen")
-    parser.add_argument("--engine", choices=["hyperframes", "remotion"], default=None)
+    parser.add_argument("--engine", choices=["hyperframes", "remotion", "pulsecut"], default=None)
     parser.add_argument("--quality", choices=["draft", "delivery", "high"], default=None)
     parser.add_argument("--layout", choices=["full_vertical", "blurred_backdrop", "face_track", "split_screen"], default=None)
     parser.add_argument("--theme", default=None)
@@ -229,6 +237,37 @@ def cmd_remix_hook(args: argparse.Namespace) -> int:
     print(plan.lint_report.format_summary())
     if not plan.lint_report.ok:
         raise RuntimeError(f"Remix spec failed editorial linter:\n{plan.lint_report.format_summary()}")
+
+    if base_spec.engine == "pulsecut":
+        from editor.pipeline.pulsecut_engine import (
+            PulsecutAgent,
+            project_path_for,
+            render_with_pulsecut,
+        )
+
+        base_project_path = project_path_for(base_spec)
+        if not base_project_path.is_file():
+            raise RuntimeError(
+                f"PulseCut project not found: {base_project_path}. Render the base spec first."
+            )
+        variant_project = project_path_for(plan.spec)
+        with PulsecutAgent() as agent:
+            project = json.loads(base_project_path.read_text(encoding="utf-8"))
+            project = agent.tool("pulsecut_mutate_hook", {
+                "project": project,
+                "headline": plan.spec.hook.headline,
+                "subtext": plan.spec.hook.subtext,
+                "duration_sec": plan.spec.hook.duration_sec,
+            })
+            if plan.mode == "spoken_splice" and abs(plan.delta_sec) > 1e-6:
+                project = agent.tool("pulsecut_shift", {
+                    "project": project, "delta": plan.delta_sec,
+                })
+        out = render_with_pulsecut(plan.spec, READY_DIR / f"{plan.spec.resolved_basename()}.mp4", variant_project, existing_project=project)
+        print(f"[remix-hook] pulsecut project -> {variant_project}")
+        qc_video(out, plan.spec.resolved_basename())
+        return 0
+
     if args.skip_render:
         return 0
     out = render_spec(plan.spec, strict=bool(args.strict))
@@ -278,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     render = sub.add_parser("render", help="Render an EditSpec and generate its contact sheet")
     render.add_argument("--spec", required=True)
-    render.add_argument("--engine", choices=["hyperframes", "remotion"], default=None)
+    render.add_argument("--engine", choices=["hyperframes", "remotion", "pulsecut"], default=None)
     render.add_argument("--strict", action="store_true", help="Fail render on editorial linter warnings")
     render.set_defaults(func=cmd_render)
 

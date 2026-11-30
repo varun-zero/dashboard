@@ -235,3 +235,30 @@ def lint_spec(
         warnings=warnings,
         unbacked_claims=unbacked_claims,
     )
+
+
+def main() -> int:
+    """CLI: python -m editor.pipeline.spec_linter <spec.json> [--strict]"""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description="Lint an EditSpec JSON")
+    parser.add_argument("spec", help="Path to EditSpec JSON")
+    parser.add_argument("--strict", action="store_true", help="Treat warnings as failures")
+    args = parser.parse_args()
+
+    from editor.pipeline.spec_schema import EditSpec
+
+    path = Path(args.spec)
+    try:
+        spec = EditSpec.model_validate_json(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        print(f"[lint] INVALID SPEC: {exc}")
+        return 2
+    report = lint_spec(spec, strict=args.strict)
+    print(report.format_summary())
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

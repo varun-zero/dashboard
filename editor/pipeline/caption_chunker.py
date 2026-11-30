@@ -117,9 +117,10 @@ def chunk_captions(
                 if _ends_phrase(nxt, normalized[i] if i < total else None):
                     break
             elif len(group) > 1:
-                # Push the dangling connector back to the start of the next chunk.
+                # Drop the trailing connector from this chunk but never rewind
+                # the cursor: rewinding re-reads the same token forever.
                 group.pop()
-                i -= 1
+                break
             else:
                 # Single-word connector: pull the next word so the connector is never orphaned.
                 group.append(nxt)

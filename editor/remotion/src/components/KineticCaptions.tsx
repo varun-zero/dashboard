@@ -5,92 +5,95 @@ import { SAFE_ZONE } from "../constants";
 
 const TARGET_WORDS = 3;
 const MAX_WORDS = 4;
+const HARD_MAX_WORDS = 5;
 const MIN_HOLD_SEC = 0.45;
 const MAX_WPS = 3.5;
-const MAX_PULL_CHARS = 22;
 const PHRASE_GAP_SEC = 0.65;
+const SENTENCE_END = /[.!?]+["')\]]*$/;
 
 const HANGING_CONNECTORS = new Set([
-  "the",
-  "a",
-  "an",
-  "and",
-  "but",
-  "or",
-  "to",
-  "of",
-  "in",
-  "for",
-  "with",
-  "on",
-  "at",
-  "is",
-  "are",
+  "the", "a", "an", "and", "but", "or", "to", "of", "in",
+  "for", "with", "on", "at", "is", "are",
 ]);
 
 const cleanToken = (word: string) =>
-  word
-    .trim()
-    .replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "")
-    .toLowerCase();
+  word.trim().replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "").toLowerCase();
 
 const endsPhrase = (curr: CaptionWord, next?: CaptionWord) => {
   if (!next) return true;
-  if (/[.!?]+["')\]]*$/.test(curr.word.trim())) return true;
+  if (SENTENCE_END.test(curr.word.trim())) return true;
   return next.start - curr.end > PHRASE_GAP_SEC;
 };
 
+/**
+ * Strictly forward-only chunker. Every spoken word is rendered exactly once.
+ * A trailing connector is never deleted: we either pull one extra word in
+ * (up to 5 words) or move that word to the next group so it still appears.
+ */
 const chunk = (words: CaptionWord[]) => {
-  const rawGroups: CaptionWord[][] = [];
+  const groups: CaptionWord[][] = [];
+  let pending: CaptionWord[] = [];
   let i = 0;
-  while (i < words.length) {
+
+  while (i < words.length || pending.length > 0) {
     const group: CaptionWord[] = [];
+    while (group.length < TARGET_WORDS && pending.length > 0) {
+      group.push(pending.shift()!);
+    }
     while (i < words.length && group.length < TARGET_WORDS) {
-      const curr = words[i];
-      const next = words[i + 1];
-      group.push(curr);
+      group.push(words[i]);
       i += 1;
-      if (endsPhrase(curr, next)) break;
+      if (endsPhrase(group[group.length - 1], words[i])) break;
     }
 
-    while (group.length > 0 && i < words.length) {
-      const last = group[group.length - 1];
-      const next = words[i];
-      if (endsPhrase(last, next) || !HANGING_CONNECTORS.has(cleanToken(last.word))) {
-        break;
-      }
-      const candidateText = [...group, next].map((w) => w.word).join(" ");
-      if (group.length < MAX_WORDS && candidateText.length <= MAX_PULL_CHARS) {
-        group.push(next);
+    if (
+      group.length > 0 &&
+      HANGING_CONNECTORS.has(cleanToken(group[group.length - 1].word))
+    ) {
+      if (i < words.length && group.length < HARD_MAX_WORDS) {
+        group.push(words[i]);
         i += 1;
-        if (endsPhrase(next, words[i])) break;
-      } else if (group.length > 1) {
-        group.pop();
-        i -= 1;
-      } else {
-        group.push(next);
+      } else if (group.length >= 3 && group.length > 1) {
+        // Split one word earlier, but keep the word for the next group.
+        pending.unshift(group.pop()!);
+      } else if (i < words.length) {
+        group.push(words[i]);
         i += 1;
-        break;
       }
     }
 
-    if (group.length > 0) rawGroups.push(group);
+    if (group.length > 0) groups.push(group);
   }
 
-  return rawGroups.map((group, idx) => {
+  // If the very last group ends on a connector, merge it into its predecessor
+  // rather than dropping the word.
+  if (groups.length > 1) {
+    const last = groups[groups.length - 1];
+    if (
+      HANGING_CONNECTORS.has(cleanToken(last[last.length - 1].word)) &&
+      groups[groups.length - 2].length < HARD_MAX_WORDS
+    ) {
+      groups[groups.length - 2] = groups[groups.length - 2].concat(groups.pop()!);
+    }
+  }
+
+  return groups.map((group, idx) => {
     const start = group[0].start;
     const naturalEnd = group[group.length - 1].end;
-    const desiredEnd = Math.max(naturalEnd, start + MIN_HOLD_SEC, start + group.length / MAX_WPS);
+    const desiredEnd = Math.max(
+      naturalEnd,
+      start + MIN_HOLD_SEC,
+      start + group.length / MAX_WPS
+    );
     let end = desiredEnd;
-    if (idx + 1 < rawGroups.length) {
-      const nextStart = rawGroups[idx + 1][0].start;
-      end = nextStart > start + 0.15 ? Math.min(desiredEnd, Math.max(naturalEnd, nextStart - 0.01)) : Math.max(naturalEnd, start + 0.15);
+    if (idx + 1 < groups.length) {
+      const nextStart = groups[idx + 1][0].start;
+      end =
+        nextStart > start + 0.15
+          ? Math.min(desiredEnd, Math.max(naturalEnd, nextStart - 0.01))
+          : Math.max(naturalEnd, start + 0.15);
     }
-    return {
-      start,
-      end: Math.max(end, start + 0.15),
-      words: group,
-    };
+    return { start, end: Math.max(end, start + 0.15), words: group };
   });
 };
 
@@ -102,6 +105,7 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
   const { fps } = useVideoConfig();
   const time = frame / fps;
   const groups = chunk(words);
+  const pillBg = theme.caption_bg || "rgba(15, 23, 42, 0.85)";
 
   const container: CSSProperties = {
     position: "absolute",
@@ -131,16 +135,20 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
             style={{
               position: "absolute",
               bottom: 0,
+              display: "inline-flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: "0 10px",
               opacity: visible ? fade : 0,
               fontSize: 56,
               fontWeight: 900,
-              lineHeight: 1.18,
+              lineHeight: 1.2,
               color: theme.text_color,
-              fontFamily: theme.font_family,
-              background: theme.caption_bg,
-              padding: "8px 16px",
-              borderRadius: 10,
-              textShadow: "0 4px 14px rgba(0,0,0,0.9)",
+              background: pillBg,
+              padding: "10px 20px",
+              borderRadius: 14,
+              textShadow: "0 2px 8px rgba(0,0,0,0.8)",
+              maxWidth: "100%",
             }}
           >
             {group.words.map((word, wordIndex) => {
@@ -150,9 +158,9 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
                   key={wordIndex}
                   style={{
                     display: "inline-block",
-                    margin: "0 5px",
+                    whiteSpace: "pre",
                     color: active ? theme.accent_color : theme.text_color,
-                    transform: active ? "scale(1.08)" : "scale(1)",
+                    transform: active ? "scale(1.06)" : "scale(1)",
                   }}
                 >
                   {word.word}

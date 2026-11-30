@@ -2,13 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import shutil
+import subprocess
+import sys
 import uuid
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from editor.pipeline.spec_linter import lint_spec  # noqa: E402
+from editor.pipeline.spec_schema import EditSpec  # noqa: E402
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
@@ -40,10 +50,119 @@ UTC = timezone.utc
 # -------------------------------------------------------- Gemini Web Bridge --
 # Verbatim foundation for the 1-click copy / paste workflow.
 
+SPECS_DIR = ROOT_DIR / "editor" / "specs"
+
 VISUAL_QC_INSTRUCTION = (
-    "Check the attached contact sheet: verify 9:16 framing, that all text stays inside "
-    "the amber safe-zone box, caption legibility, and zero watermarks."
+    "Inspect BOTH attached files. (1) The .mp4 video: judge pacing, dead air, caption "
+    "spacing and audio-to-caption sync, audio mix under speech, and spoken accuracy "
+    "against the transcript below. (2) The 2x3 _contact_sheet.jpg: verify every text "
+    "element clears the amber safe-zone box exactly (top 288px, bottom 672px, left "
+    "48px, right 192px in 1080x1920), caption legibility, face centering clear of the "
+    "right 192px icon rail, and zero third-party watermarks."
 )
+
+
+def _resolve_edit_spec(local_path: str | None, channel_slug: str = "") -> dict | None:
+    """Load the EditSpec for a ready_edits MP4, strictly confined to editor/specs/."""
+    if not local_path:
+        return None
+    stem = Path(local_path).stem
+    if not stem:
+        return None
+    specs_root = SPECS_DIR.resolve()
+    candidate = (specs_root / f"{stem}.json").resolve()
+    if candidate.parent != specs_root or not candidate.is_file():
+        return None
+    try:
+        data = json.loads(candidate.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def format_lead_packet_notes(lead: OutlierLead | None) -> str:
+    """Real lead context for SOURCE OUTLIER / CONCEPT NOTES (never fabricated)."""
+    if lead is None:
+        return ""
+    lines = [
+        f"Lead #{lead.id} | {lead.source_title or 'Untitled'}",
+        f"Creator: {lead.creator_name or 'unknown'} | Subscribers: {lead.creator_subscribers or 0:,} | "
+        f"Views: {lead.views or 0:,} | Outlier ratio: {lead.outlier_ratio or 0.0:.2f}x",
+        f"Source: {lead.source_url}",
+    ]
+    for label, value in (
+        ("Notes", lead.transcript_or_notes),
+        ("Hook breakdown", lead.hook_breakdown),
+    ):
+        if value:
+            lines.append(f"{label}: {value}")
+    return "\n".join(lines)
+
+
+def resolve_packet_lead(db: Session, clip: ClipQueue, channel_slug: str) -> OutlierLead | None:
+    """Resolve the real lead for a locally attached <slug>_<lead_id>.mp4."""
+    if clip.lead_id is not None:
+        return db.get(OutlierLead, clip.lead_id)
+    if not clip.local_file_path:
+        return None
+    stem = Path(clip.local_file_path).stem
+    prefix = f"{channel_slug}_"
+    if not stem.startswith(prefix):
+        return None
+    raw_id = stem[len(prefix):]
+    if not raw_id.isdigit():
+        return None
+    return db.scalar(
+        select(OutlierLead).where(
+            OutlierLead.channel_id == clip.channel_id,
+            OutlierLead.id == int(raw_id),
+        )
+    )
+
+
+def build_spec_qc_block(spec: dict | None) -> str:
+    """Read-only EditSpec + transcript + linter block for the Gemini packet."""
+    if not spec:
+        return "No matching EditSpec found in editor/specs/; transcript unavailable."
+
+    hook = spec.get("hook") or {}
+    captions = spec.get("captions") or []
+    words = [str(item.get("word", "")).strip() for item in captions if isinstance(item, dict)]
+    words = [word for word in words if word]
+    transcript = " ".join(words)
+    starts = [float(item.get("start", 0.0)) for item in captions if isinstance(item, dict)]
+    ends = [float(item.get("end", 0.0)) for item in captions if isinstance(item, dict)]
+    span = max(ends) - min(starts) if starts and ends else float(spec.get("duration_sec") or 0.0)
+    wps = round(len(words) / span, 2) if span > 0 else 0.0
+
+    lines = [
+        f"Engine / Layout / Theme: {spec.get('engine', '?')} | "
+        f"{spec.get('layout_mode', '?')} | {spec.get('theme', '?')}",
+        f'Hook Card: "{hook.get("headline", "")}" ({float(hook.get("duration_sec", 0.0)):.1f}s)',
+        f"Full Caption Transcript ({len(words)} words, {wps} words/sec): {transcript or '(none)'}",
+    ]
+
+    sources = spec.get("fact_sources") or []
+    if sources:
+        for item in sources:
+            if isinstance(item, dict):
+                lines.append(f'Fact Source: {item.get("claim", "")} -> {item.get("source_url", "")}')
+    else:
+        lines.append("Fact Sources: None listed")
+
+    try:
+        parsed = EditSpec.model_validate(spec)
+        report = lint_spec(parsed, strict=True)
+        if report.errors or report.warnings:
+            lines.append("Linter Status: ISSUES")
+            for issue in list(report.errors) + list(report.warnings):
+                lines.append(f"- [{issue.severity.upper()}:{issue.code}] {issue.message}")
+        else:
+            lines.append("Linter Status: PASS")
+    except Exception as exc:  # invalid / partial spec must never break the packet
+        lines.append(f"Linter Status: INVALID SPEC ({exc})")
+
+    return "\n".join(lines)
 
 
 def build_gemini_check_packet(
@@ -52,6 +171,8 @@ def build_gemini_check_packet(
     lead_notes: str,
     clip_meta: dict,
     *,
+    skill_slug: str = "castcutsfm",
+    spec_qc_block: str = "",
     approved_lessons: list[dict] | None = None,
     top_hook_shapes: list[dict] | None = None,
     unbacked_claim_warnings: list[str] | None = None,
@@ -93,7 +214,8 @@ def build_gemini_check_packet(
 
     memory_block = "\n\n".join(memory_sections)
 
-    return f"""CHANNEL: {channel_name}
+    return f"""@{skill_slug}-shorts-auditor-v2
+CHANNEL: {channel_name}
 --- CHANNEL RULEBOOK ---
 {rulebook or 'Keep hooks under 2 seconds, vertical 9:16, original transformed edit, zero watermarks, global Tier-1 English framing.'}
 
@@ -106,7 +228,10 @@ def build_gemini_check_packet(
 Duration: {clip_meta.get('duration_sec', 'N/A')}s | Resolution: {clip_meta.get('width', '?')}x{clip_meta.get('height', '?')}
 Working Title: {clip_meta.get('title', 'Untitled')}
 
---- VISUAL QC (attached contact sheet) ---
+--- EDIT SPEC & TRANSCRIPT ---
+{spec_qc_block or 'No matching EditSpec found in editor/specs/; transcript unavailable.'}
+
+--- VISUAL & MULTIMODAL QC ---
 {VISUAL_QC_INSTRUCTION}
 
 Review this concept/edit against my channel rulebook and reply ONLY in this exact format:
@@ -114,7 +239,7 @@ SCORE: <1-10>
 ORIGINALITY: <PASS or FAIL>
 VISUAL_QC: <PASS or FAIL - if FAIL, state the framing/safe-zone/caption/watermark problem>
 VERDICT: <APPROVED or REVISE>
-TITLE: <optimized Shorts title under 75 chars>
+TITLE: <optimized Shorts title under 65 chars>
 TAGS: <comma, separated, tags>
 NOTES: <concise pipe-delimited notes on hook strength and any required fix>
 """
@@ -651,7 +776,8 @@ async def gemini_packet(clip_id: int):
         channel_name = channel.name
         channel_slug = channel.slug
         rulebook = channel.gemini_rulebook
-        notes = _lead_notes(db, clip)
+        packet_lead = resolve_packet_lead(db, clip, channel.slug)
+        notes = format_lead_packet_notes(packet_lead) or _lead_notes(db, clip)
         clip_title = clip.title
         clip_description = clip.description or ""
         local_path = clip.local_file_path
@@ -673,11 +799,15 @@ async def gemini_packet(clip_id: int):
         [clip_title, clip_description, notes],
     )
 
+    edit_spec = _resolve_edit_spec(local_path, channel_slug)
+
     packet = build_gemini_check_packet(
         channel_name=channel_name,
         rulebook=rulebook,
         lead_notes=notes,
         clip_meta=clip_meta,
+        skill_slug=channel_slug,
+        spec_qc_block=build_spec_qc_block(edit_spec),
         approved_lessons=memory_ctx["approved_lessons"],
         top_hook_shapes=memory_ctx["top_hook_shapes"],
         unbacked_claim_warnings=fact_warnings,
@@ -734,3 +864,68 @@ async def upload_clip(clip_id: int):
         probe=result.get("probe", {}),
         clip=clip_out,
     )
+
+
+@router.post("/clips/{clip_id}/open-in-pulsecut")
+def open_in_pulsecut(clip_id: int):
+    """Detach the PulseCut editor NLE with the clip's .pulsecut timeline."""
+    from editor.pipeline.pulsecut_engine import (
+        compose_project_from_spec,
+        resolve_binaries,
+    )
+
+    try:
+        binaries = resolve_binaries()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    db = SessionLocal()
+    try:
+        clip = _get_clip(db, clip_id)
+        local_path = clip.local_file_path
+    finally:
+        db.close()
+    if not local_path:
+        raise HTTPException(status_code=400, detail="Clip has no local MP4 to open.")
+
+    work_root = (ROOT_DIR / "editor" / "work").resolve()
+    specs_root = SPECS_DIR.resolve()
+    stem = Path(local_path).stem
+    project_path = (work_root / f"{stem}.pulsecut").resolve()
+    if project_path.parent != work_root:
+        raise HTTPException(status_code=400, detail="Invalid project path.")
+
+    if not project_path.is_file():
+        spec_path = (specs_root / f"{stem}.json").resolve()
+        if spec_path.parent != specs_root or not spec_path.is_file():
+            raise HTTPException(
+                status_code=400,
+                detail=f"No PulseCut project or EditSpec found for {stem}.",
+            )
+        try:
+            compose_project_from_spec(spec_path, project_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Could not compose project: {exc}") from exc
+
+    env = dict(os.environ)
+    env["PULSECUT_PROJECT"] = str(project_path)
+    creation_flags = 0
+    if os.name == "nt":
+        creation_flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    try:
+        subprocess.Popen(
+            [str(binaries["app"]), "editor", "--addr", "127.0.0.1:8756"],
+            cwd=str(ROOT_DIR),
+            env=env,
+            creationflags=creation_flags,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not launch PulseCut: {exc}") from exc
+
+    return {"status": "opened", "project_path": str(project_path)}

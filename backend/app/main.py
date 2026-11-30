@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -9,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import models  # noqa: F401 - registers ORM metadata
-from app.config import settings
+from app.config import ROOT_DIR, settings
 from app.database import SessionLocal, get_quota_row, run_migrations
 from app.routers import analytics, campaigns, channels, memory, queue, research
 from app.routers.queue import publish_due_scheduled_clips
@@ -86,6 +87,25 @@ app.mount(
 )
 
 
+def _pulsecut_available() -> bool:
+    """Non-blocking binary-existence check for the optional PulseCut engine."""
+    configured = Path(settings.PULSECUT_ROOT)
+    candidates = [
+        configured,
+        ROOT_DIR / configured,
+        ROOT_DIR.parent / configured,
+        ROOT_DIR.parent.parent / "pulsecut",
+    ]
+    for candidate in candidates:
+        release = candidate.resolve() / "target" / "release"
+        if any(
+            (release / name).is_file()
+            for name in ("pulsecut-render.exe", "pulsecut-render", "pulsecut.exe", "pulsecut")
+        ):
+            return True
+    return False
+
+
 @app.get("/api/health")
 async def health():
     """Ultra-fast async health check (never waits on threadpool or SQLite locks)."""
@@ -93,6 +113,7 @@ async def health():
         "ok": True,
         "app": settings.APP_NAME,
         "client_secrets_present": settings.CLIENT_SECRETS_FILE.exists(),
+        "pulsecut_available": _pulsecut_available(),
     }
 
 

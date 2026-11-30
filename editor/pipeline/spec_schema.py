@@ -1,7 +1,7 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
-RenderEngine = Literal["hyperframes", "remotion"]
+RenderEngine = Literal["hyperframes", "remotion", "pulsecut"]
 RenderQuality = Literal["draft", "delivery", "high"]
 LayoutMode = Literal["full_vertical", "blurred_backdrop", "face_track", "split_screen"]
 
@@ -85,6 +85,8 @@ class EditSpec(BaseModel):
     captions: list[WordTimestamp] = Field(default_factory=list)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     audio_mix: AudioMixConfig = Field(default_factory=AudioMixConfig)
+    # Debug guide boxes must never be baked into a delivery render.
+    show_safe_zone: bool = False
     output_basename: str | None = None
 
     def resolved_basename(self) -> str:

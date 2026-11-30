@@ -139,6 +139,8 @@ def render_with_remotion(spec: EditSpec, out_mp4: Path) -> Path:
             "--codec=h264",
             "--image-format=jpeg",
             "--log=error",
+            "--timeout=120000",
+            "--concurrency=2",
         ]
         browser = _browser_executable()
         if browser:

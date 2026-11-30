@@ -57,16 +57,25 @@ def crop_x_expression(
     source_width: int,
     source_height: int,
     duration: float,
+    center_fraction: float = 0.45,
 ) -> str:
-    """Build an ffmpeg-compatible x expression for a 9:16 moving crop."""
+    """Build an ffmpeg-compatible x expression for a 9:16 moving crop.
+
+    The crop window is centered on the smoothed face X position, biased
+    slightly toward center-left so the head stays inside the 840x960 safe
+    box and never drifts into YouTube's right 192px icon rail.
+    """
     crop_width = min(source_width, max(2, int(source_height * 9 / 16 / 2) * 2))
     samples = track_face_centers(video_path)
     if not samples:
         return "(iw-ow)/2"
 
+    fraction = min(0.6, max(0.3, center_fraction))
+    max_x = float(max(0, source_width - crop_width))
     points: list[tuple[float, float]] = []
     for time_sec, _raw, smooth in samples:
-        x = max(0.0, min(float(source_width - crop_width), smooth - crop_width / 2.0))
+        x = smooth - crop_width * fraction
+        x = max(0.0, min(max_x, x))
         points.append((time_sec, round(x, 1)))
 
     # Keep the expression manageable while preserving the smoothed trajectory.

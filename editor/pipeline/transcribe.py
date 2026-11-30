@@ -1,31 +1,48 @@
-"""faster-whisper word-level timestamps with CUDA auto-detect / CPU int8 fallback."""
+"""faster-whisper word-level timestamps (CPU int8 via FFmpeg 16kHz f32le PCM)."""
 from __future__ import annotations
 
+import shutil
+import subprocess
 from functools import lru_cache
 from pathlib import Path
+
+import numpy as np
 
 from editor.pipeline.caption_chunker import chunk_captions
 from editor.pipeline.spec_schema import WordTimestamp
 
+DEFAULT_MODEL = "small.en"
+
 
 @lru_cache(maxsize=4)
-def _load_model(model_size: str):
+def _load_model(model_size: str = DEFAULT_MODEL):
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
         raise RuntimeError(
             "faster-whisper is not installed. Run: pip install -r editor/requirements.txt"
         ) from exc
+    return WhisperModel(model_size, device="cpu", compute_type="int8")
 
-    try:
-        return WhisperModel(model_size, device="cuda", compute_type="float16")
-    except Exception:
-        return WhisperModel(model_size, device="cpu", compute_type="int8")
+
+def _decode_pcm(media_path: Path) -> np.ndarray:
+    """Decode audio to mono 16kHz float32 via FFmpeg into a NumPy array."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is not installed or not on PATH.")
+    cmd = [
+        ffmpeg, "-v", "error", "-i", str(media_path), "-vn",
+        "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
+    ]
+    result = subprocess.run(cmd, capture_output=True)
+    if result.returncode != 0 or not result.stdout:
+        raise RuntimeError(f"FFmpeg audio decode failed: {result.stderr[-1200:]!r}")
+    return np.frombuffer(result.stdout, dtype=np.float32).copy()
 
 
 def transcribe_words(
     media_path: str | Path,
-    model_size: str = "base",
+    model_size: str = DEFAULT_MODEL,
     language: str | None = None,
 ) -> list[WordTimestamp]:
     """Return word-level timestamps suitable for EditSpec.captions."""
@@ -33,10 +50,11 @@ def transcribe_words(
     if not path.is_file():
         raise FileNotFoundError(f"Nothing to transcribe at {path}")
     model = _load_model(model_size)
+    audio = _decode_pcm(path)
     segments, _info = model.transcribe(
-        str(path),
+        audio,
         word_timestamps=True,
-        language=language,
+        language=language or "en",
         vad_filter=True,
         condition_on_previous_text=False,
     )

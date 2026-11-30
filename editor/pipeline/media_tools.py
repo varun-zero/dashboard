@@ -182,11 +182,14 @@ def _base_chains(
     eff_h = max(2, info["height"] - max(0, spec.watermark_crop.top) - max(0, spec.watermark_crop.bottom))
     crop_w = min(eff_w, max(2, int(eff_h * 9 / 16 / 2) * 2))
     crop_h = eff_h
+    # Keep the speaker centered (slightly left of the crop midpoint) so the
+    # head remains inside the 840x960 safe box, clear of the right 192px rail.
     expression = crop_x_expression(
         track_source,
         source_width=eff_w,
         source_height=eff_h,
         duration=info["duration_sec"],
+        center_fraction=0.45,
     )
     chain = (
         f"[{source_label}]{crop}crop={crop_w}:{crop_h}:x='{expression}':y=0,"
