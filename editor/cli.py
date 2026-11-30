@@ -15,12 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from editor.pipeline import media_tools  # noqa: E402
+from editor.pipeline.audio_mixer import mix_audio_with_sfx  # noqa: E402
+from editor.pipeline.hook_remixer import build_remix_spec  # noqa: E402
 from editor.pipeline.hyperframes_engine import (  # noqa: E402
     HF_DIR,
     check_node_version,
     render_with_hyperframes,
 )
 from editor.pipeline.remotion_engine import render_with_remotion  # noqa: E402
+from editor.pipeline.spec_linter import lint_spec  # noqa: E402
 from editor.pipeline.spec_schema import (  # noqa: E402
     CutSegment,
     EditSpec,
@@ -84,14 +87,37 @@ def prepare_spec(spec: EditSpec, transcribe: bool = True) -> EditSpec:
     return spec
 
 
-def render_spec(spec: EditSpec) -> Path:
+def _maybe_mix_audio(spec: EditSpec) -> EditSpec:
+    """If audio_mix defines a music_bed or SFX cues, bake deterministic mix into audio track."""
+    if not (spec.audio_mix.music_bed or spec.audio_mix.sfx_cues):
+        return spec
+    if not spec.prepared_audio_path or not Path(spec.prepared_audio_path).is_file():
+        return spec
+    mixed_out = WORK_DIR / f"{spec.resolved_basename()}_mixed.m4a"
+    _, validation = mix_audio_with_sfx(spec.prepared_audio_path, spec, mixed_out)
+    for warn in validation.warnings:
+        print(f"[audio_mix][WARN:{warn.code}] {warn.message}")
+    updated = spec.model_copy(deep=True)
+    updated.prepared_audio_path = str(mixed_out)
+    return updated
+
+
+def render_spec(spec: EditSpec, *, strict: bool = False) -> Path:
+    report = lint_spec(spec, strict=strict)
+    print(report.format_summary())
+    if not report.ok:
+        raise RuntimeError(
+            f"Pre-render editorial linter blocked render:\n{report.format_summary()}"
+        )
+
+    render_ready_spec = _maybe_mix_audio(spec)
     READY_DIR.mkdir(parents=True, exist_ok=True)
-    out_mp4 = READY_DIR / f"{spec.resolved_basename()}.mp4"
-    if spec.engine == "remotion":
-        render_with_remotion(spec, out_mp4)
+    out_mp4 = READY_DIR / f"{render_ready_spec.resolved_basename()}.mp4"
+    if render_ready_spec.engine == "remotion":
+        render_with_remotion(render_ready_spec, out_mp4)
     else:
-        render_with_hyperframes(spec, out_mp4)
-    print(f"[render] {spec.engine} -> {out_mp4}")
+        render_with_hyperframes(render_ready_spec, out_mp4)
+    print(f"[render] {render_ready_spec.engine} -> {out_mp4}")
     return out_mp4
 
 
@@ -124,6 +150,7 @@ def _common_prep_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--watermark-right", type=int, default=None)
     parser.add_argument("--cuts", help='JSON array: [{"start_sec":0,"end_sec":4,"zoom":1.0}]')
     parser.add_argument("--output-basename", default=None)
+    parser.add_argument("--strict", action="store_true", help="Fail render on editorial linter warnings")
 
 
 def _spec_from_args(args: argparse.Namespace) -> EditSpec:
@@ -178,8 +205,34 @@ def cmd_render(args: argparse.Namespace) -> int:
     spec = EditSpec.model_validate_json(Path(args.spec).read_text(encoding="utf-8"))
     if args.engine:
         spec.engine = args.engine
-    out = render_spec(spec)
+    out = render_spec(spec, strict=bool(getattr(args, "strict", False)))
     qc_video(out, spec.resolved_basename())
+    return 0
+
+
+def cmd_remix_hook(args: argparse.Namespace) -> int:
+    base_spec = EditSpec.model_validate_json(Path(args.spec).read_text(encoding="utf-8"))
+    plan = build_remix_spec(
+        base_spec,
+        variant=args.variant,
+        hook_headline=args.hook_headline,
+        hook_subtext=args.hook_subtext,
+        hook_duration=args.hook_duration,
+        hook_audio_path=args.hook_audio,
+        replace_until_sec=args.replace_until_sec,
+        specs_dir=SPECS_DIR,
+        work_dir=WORK_DIR,
+        strict=bool(args.strict),
+    )
+    print(f"[remix-hook] mode={plan.mode} variant={plan.variant} delta={plan.delta_sec:+.3f}s")
+    print(f"[remix-hook] cloned spec -> {plan.spec_path}")
+    print(plan.lint_report.format_summary())
+    if not plan.lint_report.ok:
+        raise RuntimeError(f"Remix spec failed editorial linter:\n{plan.lint_report.format_summary()}")
+    if args.skip_render:
+        return 0
+    out = render_spec(plan.spec, strict=bool(args.strict))
+    qc_video(out, plan.spec.resolved_basename())
     return 0
 
 
@@ -195,7 +248,7 @@ def cmd_run_all(args: argparse.Namespace) -> int:
     if args.quality:
         spec.quality = args.quality
     prepare_spec(spec, transcribe=not args.skip_transcribe)
-    out = render_spec(spec)
+    out = render_spec(spec, strict=bool(getattr(args, "strict", False)))
     qc_video(out, spec.resolved_basename())
     return 0
 
@@ -226,7 +279,23 @@ def build_parser() -> argparse.ArgumentParser:
     render = sub.add_parser("render", help="Render an EditSpec and generate its contact sheet")
     render.add_argument("--spec", required=True)
     render.add_argument("--engine", choices=["hyperframes", "remotion"], default=None)
+    render.add_argument("--strict", action="store_true", help="Fail render on editorial linter warnings")
     render.set_defaults(func=cmd_render)
+
+    remix = sub.add_parser(
+        "remix-hook",
+        help="Clone a winning EditSpec with a new visual hook card or spliced spoken hook",
+    )
+    remix.add_argument("--spec", required=True, help="Path to existing EditSpec JSON")
+    remix.add_argument("--variant", required=True, help="Variant suffix, e.g. vB or vC")
+    remix.add_argument("--hook-headline", required=True, help="New hook headline (<= 9 words)")
+    remix.add_argument("--hook-subtext", default=None, help="Optional replacement hook subtext")
+    remix.add_argument("--hook-duration", type=float, default=None, help="Hook hold seconds (recommended 2.2-3.5)")
+    remix.add_argument("--hook-audio", default=None, help="Optional new spoken hook audio file (Mode B)")
+    remix.add_argument("--replace-until-sec", type=float, default=None, help="Body start timestamp B in seconds (Mode B)")
+    remix.add_argument("--strict", action="store_true", help="Fail on linter warnings")
+    remix.add_argument("--skip-render", action="store_true", help="Write remixed spec + lint without rendering")
+    remix.set_defaults(func=cmd_remix_hook)
 
     qc = sub.add_parser("qc", help="Generate a contact sheet for any MP4")
     qc.add_argument("--video", required=True)

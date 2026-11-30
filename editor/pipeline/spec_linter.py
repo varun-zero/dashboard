@@ -1,0 +1,237 @@
+"""Pre-render Anti-AI-Slop, Fact-Check, Safe-Zone, and SFX Linter for EditSpec."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from editor.pipeline.audio_mixer import SFX_ROOT, validate_audio_mix
+from editor.pipeline.spec_schema import EditSpec
+
+BANNED_SLOP_PHRASES: tuple[str, ...] = (
+    "delve",
+    "tapestry",
+    "landscape",
+    "game-changer",
+    "game changer",
+    "unlock",
+    "unleash",
+    "revolutionize",
+    "transformative",
+    "cutting-edge",
+    "cutting edge",
+    "ever-evolving",
+    "ever evolving",
+    "in today's fast-paced world",
+    "it's not just",
+    "here's the kicker",
+    "let's dive in",
+    "buckle up",
+    "mind-blowing",
+    "mind blowing",
+    "insane",
+    "crazy",
+    "you won't believe",
+    "wait for it",
+    "at the end of the day",
+    "needless to say",
+    "seamlessly",
+    "leverage",
+)
+
+BANNED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (phrase, re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)", re.IGNORECASE))
+    for phrase in BANNED_SLOP_PHRASES
+]
+
+NUMERIC_CLAIM_RE = re.compile(
+    r"(?:\$\s?\d+(?:[.,]\d+)?(?:\s?[kmbKMB])?|\b\d+(?:[.,]\d+)?\s?(?:%|x\b|GB\b|TB\b|MB\b|ms\b|M\b|B\b|K\b))",
+    re.IGNORECASE,
+)
+
+MAX_HOOK_WORDS = 9
+MIN_HOOK_DURATION_ERROR_SEC = 1.8
+MIN_HOOK_DURATION_RECOMMENDED_SEC = 2.2
+MAX_HOOK_DURATION_RECOMMENDED_SEC = 3.5
+MIN_CALLOUT_DWELL_SEC = 1.2
+
+
+@dataclass
+class LintIssue:
+    code: str
+    severity: str  # "warning" | "error"
+    field: str
+    message: str
+
+
+@dataclass
+class LintReport:
+    ok: bool
+    strict: bool
+    errors: list[LintIssue] = field(default_factory=list)
+    warnings: list[LintIssue] = field(default_factory=list)
+    unbacked_claims: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "strict": self.strict,
+            "errors": [vars(e) for e in self.errors],
+            "warnings": [vars(w) for w in self.warnings],
+            "unbacked_claims": list(self.unbacked_claims),
+        }
+
+    def format_summary(self) -> str:
+        lines: list[str] = []
+        for item in self.errors:
+            lines.append(f"[ERROR:{item.code}] ({item.field}) {item.message}")
+        for item in self.warnings:
+            lines.append(f"[WARN:{item.code}] ({item.field}) {item.message}")
+        if not lines:
+            return "[lint] PASS (0 errors, 0 warnings)"
+        return "\n".join(lines)
+
+
+def _scan_slop(text: str, field_name: str, warnings: list[LintIssue]) -> None:
+    if not text:
+        return
+    if "—" in text:
+        warnings.append(
+            LintIssue(
+                code="AI_SLOP_EM_DASH",
+                severity="warning",
+                field=field_name,
+                message="Em-dash ('—') detected; rewrite with crisp short clauses.",
+            )
+        )
+    for phrase, pattern in BANNED_PATTERNS:
+        if pattern.search(text):
+            warnings.append(
+                LintIssue(
+                    code="AI_SLOP_PHRASE",
+                    severity="warning",
+                    field=field_name,
+                    message=f"Banned AI-slop term '{phrase}' detected.",
+                )
+            )
+
+
+def lint_spec(
+    spec: EditSpec,
+    *,
+    strict: bool = False,
+    sfx_root: Path = SFX_ROOT,
+) -> LintReport:
+    """Validate an EditSpec against editorial craft, fact-backing, readability, and SFX rules."""
+    errors: list[LintIssue] = []
+    warnings: list[LintIssue] = []
+    unbacked_claims: list[str] = []
+
+    # 1. Anti-AI-Slop checks across hook, callouts, and captions
+    _scan_slop(spec.hook.headline, "hook.headline", warnings)
+    _scan_slop(spec.hook.subtext, "hook.subtext", warnings)
+    for idx, callout in enumerate(spec.callouts):
+        _scan_slop(callout.text, f"callouts[{idx}].text", warnings)
+        if callout.duration_sec < MIN_CALLOUT_DWELL_SEC:
+            warnings.append(
+                LintIssue(
+                    code="CALLOUT_SHORT_DWELL",
+                    severity="warning",
+                    field=f"callouts[{idx}].duration_sec",
+                    message=(
+                        f"Callout dwell {callout.duration_sec:.2f}s is below minimum "
+                        f"{MIN_CALLOUT_DWELL_SEC:.1f}s settled readability hold."
+                    ),
+                )
+            )
+
+    caption_text = " ".join(w.word for w in spec.captions if w.word).strip()
+    _scan_slop(caption_text, "captions", warnings)
+
+    # 2. Safe-zone & hook readability checks (hard errors)
+    headline = (spec.hook.headline or "").strip()
+    if headline:
+        word_count = len([tok for tok in headline.split() if tok])
+        if word_count > MAX_HOOK_WORDS:
+            errors.append(
+                LintIssue(
+                    code="HOOK_TOO_LONG",
+                    severity="error",
+                    field="hook.headline",
+                    message=f"Hook headline has {word_count} words (max {MAX_HOOK_WORDS} for 1080x1920 safe zone).",
+                )
+            )
+        if spec.hook.duration_sec < MIN_HOOK_DURATION_ERROR_SEC:
+            errors.append(
+                LintIssue(
+                    code="HOOK_DURATION_TOO_SHORT",
+                    severity="error",
+                    field="hook.duration_sec",
+                    message=(
+                        f"Hook duration {spec.hook.duration_sec:.2f}s is below minimum "
+                        f"{MIN_HOOK_DURATION_ERROR_SEC:.1f}s readability gate."
+                    ),
+                )
+            )
+        elif (
+            spec.hook.duration_sec < MIN_HOOK_DURATION_RECOMMENDED_SEC
+            or spec.hook.duration_sec > MAX_HOOK_DURATION_RECOMMENDED_SEC
+        ):
+            warnings.append(
+                LintIssue(
+                    code="HOOK_DWELL_RANGE",
+                    severity="warning",
+                    field="hook.duration_sec",
+                    message=(
+                        f"Hook duration {spec.hook.duration_sec:.2f}s is outside recommended "
+                        f"{MIN_HOOK_DURATION_RECOMMENDED_SEC:.1f}s-{MAX_HOOK_DURATION_RECOMMENDED_SEC:.1f}s hold."
+                    ),
+                )
+            )
+
+    # 3. bytecutsfm Fact-Backing Check for numeric metrics
+    if (spec.channel_slug or "").strip().lower() == "bytecutsfm":
+        claim_surfaces = [
+            ("hook.headline", spec.hook.headline),
+            ("hook.subtext", spec.hook.subtext),
+            *((f"callouts[{i}].text", c.text) for i, c in enumerate(spec.callouts)),
+        ]
+        backed_urls = [fs for fs in spec.fact_sources if fs.source_url.strip()]
+        seen_tokens: set[str] = set()
+        for field_name, content in claim_surfaces:
+            if not content:
+                continue
+            for match in NUMERIC_CLAIM_RE.finditer(content):
+                token = match.group(0).strip()
+                if not backed_urls and token.lower() not in seen_tokens:
+                    seen_tokens.add(token.lower())
+                    msg = f"UNBACKED_CLAIM: Metric '{token}' in {field_name} has no fact_sources entry."
+                    unbacked_claims.append(msg)
+                    warnings.append(
+                        LintIssue(
+                            code="UNBACKED_CLAIM",
+                            severity="warning",
+                            field=field_name,
+                            message=msg,
+                        )
+                    )
+
+    # 4. Audio mix & SFX guardrails
+    audio_check = validate_audio_mix(spec, sfx_root=sfx_root)
+    for err in audio_check.errors:
+        errors.append(
+            LintIssue(code=err.code, severity="error", field="audio_mix", message=err.message)
+        )
+    for warn in audio_check.warnings:
+        warnings.append(
+            LintIssue(code=warn.code, severity="warning", field="audio_mix", message=warn.message)
+        )
+
+    ok = len(errors) == 0 and (not strict or len(warnings) == 0)
+    return LintReport(
+        ok=ok,
+        strict=strict,
+        errors=errors,
+        warnings=warnings,
+        unbacked_claims=unbacked_claims,
+    )

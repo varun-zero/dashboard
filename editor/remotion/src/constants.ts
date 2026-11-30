@@ -1,11 +1,11 @@
 import type { CSSProperties } from "react";
 
-/** Hardcoded YouTube Shorts safe zone in 1080x1920 pixels. */
+/** Conservative YouTube Shorts mobile safe zone in 1080x1920 pixels. */
 export const SAFE_ZONE = {
-  top: 230,
-  bottom: 590,
+  top: 288,
+  bottom: 672,
   left: 48,
-  right: 175,
+  right: 192,
 } as const;
 
 export const VIDEO_WIDTH = 1080;

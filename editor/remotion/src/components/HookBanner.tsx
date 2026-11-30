@@ -7,7 +7,7 @@ export const HookBanner: React.FC<{ hook: HookConfig; theme: ThemeData }> = ({ h
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const time = frame / fps;
-  const duration = Math.max(hook.duration_sec, 0.5);
+  const duration = Math.max(2.2, Math.min(3.5, hook.duration_sec || 2.6));
 
   if (!hook.headline || time > duration) return null;
 

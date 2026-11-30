@@ -1,14 +1,44 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CalendarClock, FileVideo, RefreshCw, ScanLine, Send, Sparkles, Trash2, UploadCloud } from "lucide-react";
-import { apiFetch, apiUpload } from "@/lib/api";
+import {
+  CalendarClock,
+  FileVideo,
+  RefreshCw,
+  ScanLine,
+  Send,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Button } from "@astryxdesign/core/Button";
+import { Divider } from "@astryxdesign/core/Divider";
+import { HStack } from "@astryxdesign/core/HStack";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { Link } from "@astryxdesign/core/Link";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
+import { API_BASE, apiFetch, apiUpload } from "@/lib/api";
 import GeminiModal from "@/components/GeminiModal";
 import VideoPreview from "@/components/VideoPreview";
-import { Badge, Button, EmptyState, ErrorBanner, Field, Input, LoadingState, Num, PageHeader, Panel, PanelHeader, Select, Textarea, formatTime } from "@/components/ui";
+import {
+  Badge,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Input,
+  LoadingState,
+  NoticeBanner,
+  Num,
+  PageHeader,
+  Panel,
+  PanelHeader,
+  Select,
+  Textarea,
+  formatTime,
+} from "@/components/ui";
 import type { Channel, Clip, LocalFile, MediaProbe, UploadResult } from "@/types";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function QueuePage() {
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -49,13 +79,19 @@ export default function QueuePage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const selected = clips.find((clip) => clip.id === selectedId) ?? null;
 
   useEffect(() => {
     if (!selected) {
-      setTitle(""); setDescription(""); setTags(""); setPrivacy("public"); setProbe(null);
+      setTitle("");
+      setDescription("");
+      setTags("");
+      setPrivacy("public");
+      setProbe(null);
       return;
     }
     setTitle(selected.title);
@@ -65,7 +101,9 @@ export default function QueuePage() {
   }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async <T,>(task: () => Promise<T>, message: string | ((value: T) => string)) => {
-    setBusy(true); setError(null); setNotice(null);
+    setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
       const value = await task();
       setNotice(typeof message === "function" ? message(value) : message);
@@ -79,9 +117,14 @@ export default function QueuePage() {
 
   const attach = (fileName: string) => {
     if (!channelId) return;
-    void run(() => apiFetch<Clip>("/api/queue/attach", {
-      method: "POST", body: JSON.stringify({ channel_id: channelId, file_name: fileName }),
-    }), `Attached ${fileName}`);
+    void run(
+      () =>
+        apiFetch<Clip>("/api/queue/attach", {
+          method: "POST",
+          body: JSON.stringify({ channel_id: channelId, file_name: fileName }),
+        }),
+      `Attached ${fileName}`
+    );
   };
 
   const uploadFile = () => {
@@ -95,122 +138,225 @@ export default function QueuePage() {
 
   const saveMetadata = () => {
     if (!selected) return;
-    void run(() => apiFetch<Clip>(`/api/queue/clips/${selected.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        title, description,
-        tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean),
-        privacy_status: privacy,
-      }),
-    }), "Saved");
+    void run(
+      () =>
+        apiFetch<Clip>(`/api/queue/clips/${selected.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            title,
+            description,
+            tags: tags
+              .split(",")
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+            privacy_status: privacy,
+          }),
+        }),
+      "Clip metadata saved."
+    );
   };
 
   const runProbe = () => {
     if (!selected) return;
-    void run(async () => {
-      const result = await apiFetch<MediaProbe>(`/api/queue/clips/${selected.id}/probe`, { method: "POST" });
-      setProbe(result);
-      return result;
-    }, () => "Probed");
+    void run(
+      async () => {
+        const result = await apiFetch<MediaProbe>(`/api/queue/clips/${selected.id}/probe`, {
+          method: "POST",
+        });
+        setProbe(result);
+        return result;
+      },
+      () => "Media probe completed."
+    );
   };
 
   const schedule = () => {
     if (!selected) return;
-    void run(() => apiFetch<Clip>(`/api/queue/clips/${selected.id}/schedule`, { method: "POST" }),
-      (updated) => formatTime(updated.scheduled_publish_at));
+    void run(
+      () => apiFetch<Clip>(`/api/queue/clips/${selected.id}/schedule`, { method: "POST" }),
+      (updated) => `Scheduled for ${formatTime(updated.scheduled_publish_at)}`
+    );
   };
 
   const upload = () => {
     if (!selected) return;
     const clipId = selected.id;
-    void run(() => apiFetch<UploadResult>(`/api/queue/clips/${clipId}/upload`, { method: "POST" }),
-      (result) => `${result.youtube_video_id}`);
+    void run(
+      () => apiFetch<UploadResult>(`/api/queue/clips/${clipId}/upload`, { method: "POST" }),
+      (result) => `Published YouTube ID ${result.youtube_video_id}`
+    );
   };
 
-  const remove = (clip: Clip) => run(() => apiFetch(`/api/queue/clips/${clip.id}`, { method: "DELETE" }), "Deleted");
+  const remove = (clip: Clip) =>
+    run(() => apiFetch(`/api/queue/clips/${clip.id}`, { method: "DELETE" }), "Clip removed.");
 
   return (
     <>
-      <PageHeader title="Upload Queue" right={<Badge tone="neutral">{clips.length} in queue</Badge>} />
+      <PageHeader
+        title="Upload Queue"
+        subtitle="Attach rendered 9:16 edits, run visual QC & Gemini audit, and publish on schedule."
+        right={<Badge tone="neutral">{clips.length} in queue</Badge>}
+      />
+
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
-      {notice && <div className="mb-4 rounded-[8px] border border-ok-border bg-ok-bg px-3 py-2 font-mono text-[11px] text-ok">{notice}</div>}
+      <NoticeBanner message={notice} onDismiss={() => setNotice(null)} />
 
       {loading ? (
-        <Panel><LoadingState /></Panel>
+        <Panel>
+          <LoadingState />
+        </Panel>
       ) : channels.length === 0 ? (
-        <Panel><EmptyState>No channels yet</EmptyState></Panel>
+        <Panel>
+          <EmptyState title="No channels yet" description="Add a channel first to attach and publish edits." />
+        </Panel>
       ) : (
         <div className="grid gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
-          <div className="space-y-4">
+          <VStack gap={4}>
             <Panel>
               <PanelHeader title="Attach Edit" />
-              <div className="space-y-4 p-4">
+              <VStack gap={4} padding={4}>
                 <Field label="Channel">
-                  <Select value={channelId ?? ""} onChange={(e) => setChannelId(Number(e.target.value))}>
-                    {channels.map((channel) => <option key={channel.id} value={channel.id}>{channel.name}</option>)}
+                  <Select
+                    value={channelId ?? ""}
+                    onChange={(e) => setChannelId(Number(e.target.value))}
+                  >
+                    {channels.map((channel) => (
+                      <option key={channel.id} value={channel.id}>
+                        {channel.name}
+                      </option>
+                    ))}
                   </Select>
                 </Field>
+
                 <Field label="Ready Edits">
                   {localFiles.length === 0 ? (
-                    <div className="flex h-16 items-center justify-center rounded-[8px] border border-hairline bg-subtle font-mono text-[10px] uppercase tracking-[0.06em] text-quiet">No files</div>
+                    <div className="flex h-16 items-center justify-center rounded-element border border-hairline bg-subtle">
+                      <Text type="supporting" color="secondary">
+                        No files in storage/ready_edits
+                      </Text>
+                    </div>
                   ) : (
-                    <ul className="space-y-1.5">
+                    <ul className="space-y-2">
                       {localFiles.map((item) => (
-                        <li key={item.file_name} className="flex items-center gap-2 rounded-[8px] border border-hairline bg-subtle px-2.5 py-2">
+                        <li
+                          key={item.file_name}
+                          className="flex items-center gap-2.5 rounded-element border border-hairline bg-subtle px-3 py-2"
+                        >
                           {item.contact_sheet_url ? (
                             // eslint-disable-next-line @next/next/no-img-element
-                            <img src={`${API_BASE}${item.contact_sheet_url}`} alt="QC" className="h-9 w-6 rounded-[4px] border border-hairline object-cover" />
-                          ) : <FileVideo size={14} className="shrink-0 text-secondary" />}
+                            <img
+                              src={`${API_BASE}${item.contact_sheet_url}`}
+                              alt="QC"
+                              className="h-9 w-6 rounded-inner border border-hairline object-cover"
+                            />
+                          ) : (
+                            <FileVideo size={15} className="shrink-0 text-secondary" />
+                          )}
                           <div className="min-w-0 flex-1">
-                            <div className="truncate font-mono text-[11px] text-ink">{item.file_name}</div>
-                            <div className="font-mono text-[10px] tabular-nums text-quiet"><Num>{(item.size_bytes / 1048576).toFixed(1)}</Num> MB</div>
-                            {item.contact_sheet_url && (
-                              <a href={`${API_BASE}${item.contact_sheet_url}`} download className="font-mono text-[10px] text-signal hover:underline">Contact sheet</a>
-                            )}
+                            <div className="truncate font-mono text-[12px] text-ink">
+                              {item.file_name}
+                            </div>
+                            <HStack gap={2} align="center">
+                              <Text type="supporting" color="secondary" hasTabularNumbers>
+                                {(item.size_bytes / 1048576).toFixed(1)} MB
+                              </Text>
+                              {item.contact_sheet_url && (
+                                <Link
+                                  href={`${API_BASE}${item.contact_sheet_url}`}
+                                  download
+                                  type="supporting"
+                                >
+                                  Contact sheet
+                                </Link>
+                              )}
+                            </HStack>
                           </div>
-                          <Button size="sm" variant="primary" disabled={busy} onClick={() => attach(item.file_name)}>Attach</Button>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            label="Attach"
+                            isDisabled={busy}
+                            onClick={() => attach(item.file_name)}
+                          />
                         </li>
                       ))}
                     </ul>
                   )}
                 </Field>
+
                 <Field label="Local .mp4">
                   <input
                     type="file"
                     accept=".mp4,video/mp4"
                     onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-                    className="w-full font-mono text-[10px] text-secondary file:mr-2 file:h-8 file:rounded-[7px] file:border file:border-hairline file:bg-surface file:px-2 file:text-[11px] file:text-ink"
+                    className="w-full text-[12px] text-secondary file:mr-2 file:h-8 file:rounded-inner file:border file:border-hairline file:bg-surface file:px-3 file:text-[12px] file:font-medium file:text-ink"
                   />
                 </Field>
-                <Button variant="primary" className="w-full" onClick={uploadFile} disabled={busy || !file}>
-                  <UploadCloud size={14} /> Upload edit
-                </Button>
-              </div>
+
+                <Button
+                  variant="primary"
+                  width="100%"
+                  label="Upload edit"
+                  icon={<UploadCloud size={14} />}
+                  isDisabled={busy || !file}
+                  isLoading={busy}
+                  onClick={uploadFile}
+                />
+              </VStack>
             </Panel>
 
             <Panel>
               <PanelHeader title={`Queue (${clips.length})`} />
               {clips.length === 0 ? (
-                <EmptyState>No items</EmptyState>
+                <EmptyState
+                  title="Queue is empty"
+                  description="Promote a viral lead from Research or attach a ready .mp4 edit above."
+                />
               ) : (
                 <ul className="divide-y divide-hairline">
                   {clips.map((clip) => {
                     const channel = channels.find((c) => c.id === clip.channel_id);
+                    const isSelected = selectedId === clip.id;
                     return (
                       <li key={clip.id}>
                         <button
+                          type="button"
                           onClick={() => setSelectedId(clip.id)}
-                          className={`flex w-full items-start gap-2 px-4 py-3 text-left transition-colors ${selectedId === clip.id ? "bg-signal-soft" : "hover:bg-hover"}`}
+                          className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors ${
+                            isSelected ? "bg-hover" : "hover:bg-subtle"
+                          }`}
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-[12px] font-medium text-ink">{clip.title || "Untitled"}</div>
-                            <div className="mt-0.5 font-mono text-[10px] text-quiet">{channel?.name ?? clip.channel_id}</div>
-                            <div className="mt-1.5 flex flex-wrap gap-1.5">
-                              <Badge tone={clip.status === "published" ? "ok" : clip.status === "failed" ? "danger" : clip.status === "approved" ? "signal" : "neutral"}>{clip.status}</Badge>
-                              {clip.gemini_verdict !== "pending" && <Badge tone={clip.gemini_verdict === "approved" ? "ok" : "warn"}>{clip.gemini_verdict} {clip.gemini_score ?? ""}</Badge>}
+                            <div className="truncate text-[13px] font-medium text-ink">
+                              {clip.title || "Untitled clip"}
                             </div>
+                            <Text type="supporting" color="secondary">
+                              {channel?.name ?? clip.channel_id}
+                            </Text>
+                            <HStack gap={1} wrap="wrap" className="mt-1.5">
+                              <Badge
+                                tone={
+                                  clip.status === "published"
+                                    ? "ok"
+                                    : clip.status === "failed"
+                                      ? "danger"
+                                      : clip.status === "approved"
+                                        ? "signal"
+                                        : "neutral"
+                                }
+                              >
+                                {clip.status}
+                              </Badge>
+                              {clip.gemini_verdict !== "pending" && (
+                                <Badge tone={clip.gemini_verdict === "approved" ? "ok" : "warn"}>
+                                  {clip.gemini_verdict} {clip.gemini_score ?? ""}
+                                </Badge>
+                              )}
+                            </HStack>
                           </div>
-                          {clip.scheduled_publish_at && <CalendarClock size={13} className="mt-1 text-signal" />}
+                          {clip.scheduled_publish_at && (
+                            <CalendarClock size={14} className="mt-0.5 shrink-0 text-signal" />
+                          )}
                         </button>
                       </li>
                     );
@@ -218,35 +364,84 @@ export default function QueuePage() {
                 </ul>
               )}
             </Panel>
-          </div>
+          </VStack>
 
           <Panel className="min-h-[460px]">
             <PanelHeader
               title={selected ? `Edit #${selected.id}` : "QC & Review"}
-              right={selected ? <Button size="sm" variant="danger" onClick={() => remove(selected)} disabled={busy}><Trash2 size={13} /></Button> : undefined}
+              right={
+                selected ? (
+                  <IconButton
+                    size="sm"
+                    variant="destructive"
+                    label={`Delete clip #${selected.id}`}
+                    tooltip="Delete clip"
+                    icon={<Trash2 size={14} />}
+                    isDisabled={busy}
+                    onClick={() => void remove(selected)}
+                  />
+                ) : undefined
+              }
             />
             {!selected ? (
-              <EmptyState>No item selected</EmptyState>
+              <EmptyState
+                title="No item selected"
+                description="Select a clip from the queue on the left to inspect media, run Gemini audit, or publish."
+              />
             ) : (
               <div className="grid gap-5 p-4 md:grid-cols-[220px_minmax(0,1fr)]">
-                <div className="space-y-3">
-                  <VideoPreview src={selected.local_file_path ? `/media/${encodeURIComponent(selected.local_file_path.split(/[\\/]/).pop() || "")}` : null} title={selected.title} />
-                  <Button className="w-full" onClick={runProbe} disabled={busy}><ScanLine size={14} /> Probe</Button>
+                <VStack gap={3}>
+                  <VideoPreview
+                    src={
+                      selected.local_file_path
+                        ? `/media/${encodeURIComponent(
+                            selected.local_file_path.split(/[\\/]/).pop() || ""
+                          )}`
+                        : null
+                    }
+                    title={selected.title}
+                  />
+                  <Button
+                    variant="secondary"
+                    width="100%"
+                    label="Probe media"
+                    icon={<ScanLine size={14} />}
+                    isDisabled={busy}
+                    onClick={runProbe}
+                  />
                   {probe && (
-                    <div className="rounded-[8px] border border-hairline bg-subtle p-3 font-mono text-[10px] tabular-nums">
-                      <Row label="Resolution" value={`${probe.width}x${probe.height}`} />
-                      <Row label="Duration" value={`${probe.duration_sec}s`} />
-                      <Row label="FPS" value={probe.fps ?? "--"} />
-                      <Row label="Shorts" value={probe.is_short_eligible ? "YES" : "NO"} ok={probe.is_short_eligible} />
+                    <div className="rounded-element border border-hairline bg-subtle p-3 font-mono text-[11px] tabular-nums">
+                      <ProbeRow label="Resolution" value={`${probe.width}x${probe.height}`} />
+                      <ProbeRow label="Duration" value={`${probe.duration_sec}s`} />
+                      <ProbeRow label="FPS" value={probe.fps ?? "--"} />
+                      <ProbeRow
+                        label="Shorts"
+                        value={probe.is_short_eligible ? "YES" : "NO"}
+                        ok={probe.is_short_eligible}
+                      />
                     </div>
                   )}
-                </div>
+                </VStack>
 
-                <div className="space-y-4">
-                  <Field label="Title"><Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} /></Field>
-                  <Field label="Description"><Textarea value={description} onChange={(e) => setDescription(e.target.value)} className="h-16" /></Field>
+                <VStack gap={4}>
+                  <Field label="Title">
+                    <Input
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      maxLength={100}
+                    />
+                  </Field>
+                  <Field label="Description">
+                    <Textarea
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      className="h-16"
+                    />
+                  </Field>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Tags"><Input value={tags} onChange={(e) => setTags(e.target.value)} /></Field>
+                    <Field label="Tags">
+                      <Input value={tags} onChange={(e) => setTags(e.target.value)} />
+                    </Field>
                     <Field label="Privacy">
                       <Select value={privacy} onChange={(e) => setPrivacy(e.target.value)}>
                         <option value="public">public</option>
@@ -255,24 +450,79 @@ export default function QueuePage() {
                       </Select>
                     </Field>
                   </div>
-                  <Button onClick={saveMetadata} disabled={busy}>Save</Button>
-
-                  <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
-                    <Button size="sm" onClick={() => setGeminiClip(selected)}><Sparkles size={13} /> Gemini Review</Button>
-                    {selected.gemini_verdict !== "pending" && <Badge tone={selected.gemini_verdict === "approved" ? "ok" : "signal"}>{selected.gemini_verdict} {selected.gemini_score ?? "--"}/10</Badge>}
+                  <div>
+                    <Button
+                      variant="secondary"
+                      label="Save metadata"
+                      isDisabled={busy}
+                      onClick={saveMetadata}
+                    />
                   </div>
-                  {selected.gemini_notes && <div className="rounded-[8px] border-l-2 border-signal bg-subtle px-3 py-2 text-[12px] text-secondary">{selected.gemini_notes}</div>}
 
-                  <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-3">
-                    <Button size="sm" onClick={schedule} disabled={busy}><RefreshCw size={13} /> Auto-slot</Button>
-                    <span className="font-mono text-[11px] tabular-nums text-secondary">{selected.scheduled_publish_at ? formatTime(selected.scheduled_publish_at) : "--"}</span>
-                    <Button size="sm" variant="primary" onClick={upload} disabled={busy || !channels.find((c) => c.id === selected.channel_id)?.is_authenticated}>
-                      <Send size={13} /> Upload
-                    </Button>
-                  </div>
-                  {selected.error_log && <div className="rounded-[8px] border border-danger-border bg-danger-bg px-3 py-2 font-mono text-[10px] text-danger">{selected.error_log}</div>}
-                  {selected.youtube_video_id && <div className="font-mono text-[10px] text-ok">ID {selected.youtube_video_id}</div>}
-                </div>
+                  <Divider />
+
+                  <HStack wrap="wrap" align="center" gap={2}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label="Gemini review"
+                      icon={<Sparkles size={14} />}
+                      onClick={() => setGeminiClip(selected)}
+                    />
+                    {selected.gemini_verdict !== "pending" && (
+                      <Badge tone={selected.gemini_verdict === "approved" ? "ok" : "signal"}>
+                        {selected.gemini_verdict} {selected.gemini_score ?? "--"}/10
+                      </Badge>
+                    )}
+                  </HStack>
+
+                  {selected.gemini_notes && (
+                    <Banner
+                      status="info"
+                      title="Gemini audit notes"
+                      description={selected.gemini_notes}
+                    />
+                  )}
+
+                  <Divider />
+
+                  <HStack wrap="wrap" align="center" gap={3}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label="Auto-slot"
+                      icon={<RefreshCw size={13} />}
+                      isDisabled={busy}
+                      onClick={schedule}
+                    />
+                    <Text type="supporting" color="secondary" hasTabularNumbers>
+                      {selected.scheduled_publish_at
+                        ? formatTime(selected.scheduled_publish_at)
+                        : "Unscheduled"}
+                    </Text>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      label="Upload to YouTube"
+                      icon={<Send size={13} />}
+                      isDisabled={
+                        busy ||
+                        !channels.find((c) => c.id === selected.channel_id)?.is_authenticated
+                      }
+                      onClick={upload}
+                    />
+                  </HStack>
+
+                  {selected.error_log && (
+                    <Banner status="error" title="Upload error" description={selected.error_log} />
+                  )}
+                  {selected.youtube_video_id && (
+                    <Banner
+                      status="success"
+                      title={`Published to YouTube (${selected.youtube_video_id})`}
+                    />
+                  )}
+                </VStack>
               </div>
             )}
           </Panel>
@@ -284,18 +534,28 @@ export default function QueuePage() {
         onClose={() => setGeminiClip(null)}
         onApplied={(updated) => {
           setClips((current) => current.map((clip) => (clip.id === updated.id ? updated : clip)));
-          setNotice("Verdict applied");
+          setNotice("Gemini verdict applied.");
         }}
       />
     </>
   );
 }
 
-function Row({ label, value, ok }: { label: string; value: string | number; ok?: boolean }) {
+function ProbeRow({
+  label,
+  value,
+  ok,
+}: {
+  label: string;
+  value: string | number;
+  ok?: boolean;
+}) {
   return (
     <div className="flex justify-between py-0.5">
       <span className="text-secondary">{label}</span>
-      <span className={ok === undefined ? "text-ink" : ok ? "text-ok" : "text-danger"}>{value}</span>
+      <span className={ok === undefined ? "text-ink" : ok ? "text-ok" : "text-danger"}>
+        <Num>{value}</Num>
+      </span>
     </div>
   );
 }

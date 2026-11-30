@@ -104,17 +104,14 @@ def build_cut_concat(
         f"[v{i}]" + ("[a%d]" % i if info["has_audio"] else "")
         for i in range(len(usable))
     )
-    parts.append(
-        f"{concat_inputs}concat=n={len(usable)}:v=1:a={1 if info['has_audio'] else 0}[outv]"
-    )
-    cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", ";".join(parts)]
-    cmd += ["-map", "[outv]"]
     if info["has_audio"]:
-        # concat with a=1 emits two labels; map both so audio survives the trim.
-        parts[-1] = f"{concat_inputs}concat=n={len(usable)}:v=1:a=1[outv][outa]"
+        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=1[outv][outa]")
         cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", ";".join(parts)]
-        cmd += ["-map", "[outv]", "-map", "[outa]"]
-        cmd += ["-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-map", "[outv]", "-map", "[outa]", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        parts.append(f"{concat_inputs}concat=n={len(usable)}:v=1:a=0[outv]")
+        cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", ";".join(parts)]
+        cmd += ["-map", "[outv]"]
     cmd += [
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
@@ -158,33 +155,41 @@ def _base_chains(
     if mode == "split_screen":
         secondary = spec.secondary_video_path
         if secondary and Path(secondary).is_file():
-            second_input = "[1:v]"
+            chain = (
+                f"[{source_label}]{crop}scale=1080:958:force_original_aspect_ratio=increase,"
+                "crop=1080:958[top];"
+                "[1:v]scale=1080:958:force_original_aspect_ratio=increase,"
+                "crop=1080:958[bottom];"
+                "[top][bottom]vstack=inputs=2,drawbox=x=0:y=958:w=1080:h=4:color=black:t=fill[outv]"
+            )
         else:
-            second_input = "[0:v]split=2[sa][sb];[sb]"
-        chain = (
-            f"{second_input}{crop}scale=1080:958:force_original_aspect_ratio=increase,"
-            "crop=1080:958[bottom];"
-            f"[{source_label}]{crop}scale=1080:958:force_original_aspect_ratio=increase,"
-            "crop=1080:958[top];"
-            "[top][bottom]vstack=inputs=2,drawbox=x=0:y=958:w=1080:h=4:color=black:t=fill[outv]"
-        )
-        if "split=2" in second_input:
-            chain = chain.replace("[sb]", "[sb]")
+            chain = (
+                f"[{source_label}]{crop}split=2[sa][sb];"
+                "[sa]scale=1080:958:force_original_aspect_ratio=increase,"
+                "crop=1080:958[top];"
+                "[sb]scale=1080:958:force_original_aspect_ratio=increase,"
+                "crop=1080:958[bottom];"
+                "[top][bottom]vstack=inputs=2,drawbox=x=0:y=958:w=1080:h=4:color=black:t=fill[outv]"
+            )
         return chain, "[outv]"
 
-    # face_track: center crop guided by the smoothed face path from face_tracker.
+    # face_track: dynamic 9:16 crop guided by the smoothed face path from face_tracker.
     from editor.pipeline.face_tracker import crop_x_expression
 
     track_source = input_video or Path(spec.prepared_video_path or spec.source_video_path)
     info = probe_media(track_source)
+    eff_w = max(2, info["width"] - max(0, spec.watermark_crop.left) - max(0, spec.watermark_crop.right))
+    eff_h = max(2, info["height"] - max(0, spec.watermark_crop.top) - max(0, spec.watermark_crop.bottom))
+    crop_w = min(eff_w, max(2, int(eff_h * 9 / 16 / 2) * 2))
+    crop_h = eff_h
     expression = crop_x_expression(
         track_source,
-        source_width=info["width"],
-        source_height=info["height"],
+        source_width=eff_w,
+        source_height=eff_h,
         duration=info["duration_sec"],
     )
     chain = (
-        f"[{source_label}]{crop}crop=608:1080:x='{expression}':y=0,"
+        f"[{source_label}]{crop}crop={crop_w}:{crop_h}:x='{expression}':y=0,"
         "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[outv]"
     )
     return chain, "[outv]"
@@ -245,3 +250,11 @@ def extract_normalized_audio(video_path: str | Path, out_m4a: str | Path, lufs: 
         ]
     _run(cmd)
     return out_m4a
+
+
+def mix_audio_with_sfx(voice_audio_path: str | Path, spec: EditSpec, out_m4a: str | Path) -> Path:
+    """Mix voice track with optional confined music bed and SFX cues, normalized to -14 LUFS."""
+    from editor.pipeline.audio_mixer import mix_audio_with_sfx as _mix_sfx
+
+    out_path, _validation = _mix_sfx(voice_audio_path, spec, out_m4a)
+    return out_path

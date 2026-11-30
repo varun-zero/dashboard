@@ -15,9 +15,16 @@ LABEL_H = 28
 COLS = 2
 ROWS = 3
 
-DANGER_TOP_PCT = 0.115
-DANGER_BOTTOM_PCT = 0.30
-DANGER_RIGHT_PCT = 0.15
+# Conservative YouTube Shorts mobile clearance on 1080x1920:
+# top=288px (15%), bottom=672px (35%), left=48px (4.44%), right=192px (17.78%)
+SAFE_TOP_PX = 288
+SAFE_BOTTOM_PX = 672
+SAFE_LEFT_PX = 48
+SAFE_RIGHT_PX = 192
+DANGER_TOP_PCT = SAFE_TOP_PX / 1920.0
+DANGER_BOTTOM_PCT = SAFE_BOTTOM_PX / 1920.0
+DANGER_LEFT_PCT = SAFE_LEFT_PX / 1080.0
+DANGER_RIGHT_PCT = SAFE_RIGHT_PX / 1080.0
 
 
 def _ffmpeg() -> str:
@@ -70,14 +77,16 @@ def _draw_zones(canvas: Image.Image, x_offset: int, y_offset: int, cell_w: int, 
     """Draw translucent red danger zones + amber safe-zone border on one cell."""
     overlay = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    top_h = int(cell_h * DANGER_TOP_PCT)
-    bottom_h = int(cell_h * DANGER_BOTTOM_PCT)
-    right_w = int(cell_w * DANGER_RIGHT_PCT)
+    top_h = round(cell_h * DANGER_TOP_PCT)
+    bottom_h = round(cell_h * DANGER_BOTTOM_PCT)
+    left_w = round(cell_w * DANGER_LEFT_PCT)
+    right_w = round(cell_w * DANGER_RIGHT_PCT)
     draw.rectangle([0, 0, cell_w, top_h], fill=(244, 63, 94, 72))
     draw.rectangle([0, cell_h - bottom_h, cell_w, cell_h], fill=(244, 63, 94, 72))
+    draw.rectangle([0, top_h, left_w, cell_h - bottom_h], fill=(244, 63, 94, 72))
     draw.rectangle([cell_w - right_w, top_h, cell_w, cell_h - bottom_h], fill=(244, 63, 94, 72))
     draw.rectangle(
-        [0, top_h, cell_w - right_w, cell_h - bottom_h],
+        [left_w, top_h, cell_w - right_w, cell_h - bottom_h],
         outline=(245, 158, 11, 230), width=3,
     )
     composited = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")

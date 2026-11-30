@@ -1,7 +1,8 @@
 from pathlib import Path
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+
 
 class Settings(BaseSettings):
     APP_NAME: str = "YT Shorts Command Center"
@@ -22,8 +23,11 @@ class Settings(BaseSettings):
     # Manual upload gate. Keep false during Week 1 ramp-up.
     AUTO_PUBLISH_ENABLED: bool = False
 
-    class Config:
-        env_file = ".env"
+    # Maximum accepted local edit upload size (500 MB)
+    MAX_UPLOAD_BYTES: int = 500 * 1024 * 1024
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
 
 settings = Settings()
 for d in [

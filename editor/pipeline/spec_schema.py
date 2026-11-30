@@ -5,31 +5,63 @@ RenderEngine = Literal["hyperframes", "remotion"]
 RenderQuality = Literal["draft", "delivery", "high"]
 LayoutMode = Literal["full_vertical", "blurred_backdrop", "face_track", "split_screen"]
 
+
 class WatermarkCrop(BaseModel):
     top: int = 0
     bottom: int = 0
     left: int = 0
     right: int = 0
 
+
 class CutSegment(BaseModel):
     start_sec: float = Field(ge=0)
     end_sec: float = Field(gt=0)
     zoom: float = Field(default=1.0, ge=1.0, le=1.35)
+
 
 class HookConfig(BaseModel):
     headline: str = ""
     subtext: str = ""
     duration_sec: float = Field(default=3.0, ge=0.0, le=6.0)
 
+
 class WordTimestamp(BaseModel):
     word: str
     start: float
     end: float
 
+
+class CalloutCard(BaseModel):
+    text: str
+    start_sec: float = Field(default=0.0, ge=0.0)
+    duration_sec: float = Field(default=1.5, ge=0.0)
+
+
+class FactSource(BaseModel):
+    claim: str
+    source_url: str
+
+
+class SfxCue(BaseModel):
+    id: str
+    at_sec: float = Field(ge=0.0)
+    volume: float | None = None
+    in_gap: bool = False
+    label: str = ""
+
+
+class AudioMixConfig(BaseModel):
+    music_bed: str | None = None
+    music_volume: float = 0.08
+    sfx_cues: list[SfxCue] = Field(default_factory=list)
+    allow_intro_sfx: bool = False
+
+
 class AudioConfig(BaseModel):
     normalize_lufs: float = -14.0
     bgm_path: str | None = None
     bgm_volume: float = Field(default=0.12, ge=0.0, le=0.5)
+
 
 class EditSpec(BaseModel):
     channel_slug: str
@@ -47,8 +79,12 @@ class EditSpec(BaseModel):
     watermark_crop: WatermarkCrop = Field(default_factory=WatermarkCrop)
     cuts: list[CutSegment] = Field(default_factory=list)
     hook: HookConfig = Field(default_factory=HookConfig)
+    hook_shape: str = ""
+    callouts: list[CalloutCard] = Field(default_factory=list)
+    fact_sources: list[FactSource] = Field(default_factory=list)
     captions: list[WordTimestamp] = Field(default_factory=list)
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    audio_mix: AudioMixConfig = Field(default_factory=AudioMixConfig)
     output_basename: str | None = None
 
     def resolved_basename(self) -> str:

@@ -10,9 +10,10 @@ from fastapi.staticfiles import StaticFiles
 
 from app import models  # noqa: F401 - registers ORM metadata
 from app.config import settings
-from app.database import Base, SessionLocal, engine, get_quota_row
-from app.routers import analytics, campaigns, channels, queue, research
+from app.database import SessionLocal, get_quota_row, run_migrations
+from app.routers import analytics, campaigns, channels, memory, queue, research
 from app.routers.queue import publish_due_scheduled_clips
+from app.services import youtube_auth
 
 
 def _ensure_daily_quota_row() -> None:
@@ -25,7 +26,8 @@ def _ensure_daily_quota_row() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    run_migrations()
+    youtube_auth.prune_expired_oauth_states()
     _ensure_daily_quota_row()
 
     scheduler = BackgroundScheduler(timezone=ZoneInfo("America/Los_Angeles"))
@@ -52,7 +54,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=settings.APP_NAME,
     description="Local-first YouTube Shorts growth, outlier research and upload command center.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -74,6 +76,7 @@ app.include_router(research.router)
 app.include_router(queue.router)
 app.include_router(campaigns.router)
 app.include_router(analytics.router)
+app.include_router(memory.router)
 
 # Local 9:16 edits are streamed straight from storage/ready_edits for visual QC.
 app.mount(
@@ -84,7 +87,8 @@ app.mount(
 
 
 @app.get("/api/health")
-def health():
+async def health():
+    """Ultra-fast async health check (never waits on threadpool or SQLite locks)."""
     return {
         "ok": True,
         "app": settings.APP_NAME,
@@ -93,5 +97,5 @@ def health():
 
 
 @app.get("/")
-def root():
+async def root():
     return {"name": settings.APP_NAME, "docs": "/docs", "api": "/api"}

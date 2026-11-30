@@ -1,60 +1,53 @@
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+@layer reset, astryx-base, astryx-theme, components, utilities;
 
-@tailwind base;
+@import "@astryxdesign/theme-neutral/fonts.css";
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "@astryxdesign/theme-neutral/theme.css";
+
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  /* Dark studio console — warm-neutral charcoal, signal vermilion accents */
-  --bg-canvas: #111318;
-  --bg-sidebar: #0d0f13;
-  --bg-surface: #181b21;
-  --bg-surface-subtle: #14171c;
-  --bg-surface-hover: #20242c;
+@layer reset {
+  :where(*, ::before, ::after) {
+    border-width: 0;
+    border-style: solid;
+    border-color: var(--color-border);
+  }
+}
 
-  --border-subtle: #2a2f39;
-  --border-strong: #3a414e;
-
-  --text-primary: #f2f1ee;
-  --text-secondary: #a8adb8;
-  --text-muted: #6f7684;
-
-  --accent-primary: #f05a28;
-  --accent-primary-hover: #d94a1c;
-  --accent-soft: #2e1a12;
-  --accent-border: #7a3a1f;
-
-  --status-ok-text: #34d399;
-  --status-ok-bg: #0f2e22;
-  --status-ok-border: #1e5a41;
-  --status-warn-text: #fbbf24;
-  --status-warn-bg: #2e2308;
-  --status-warn-border: #6b4e12;
-  --status-danger-text: #fb7185;
-  --status-danger-bg: #2e1418;
-  --status-danger-border: #6e2530;
+@layer astryx-theme {
+  /* Refine dark-mode surface hierarchy so Card, Surface, and Canvas have crisp, subtle separation */
+  :root[data-theme="dark"],
+  [data-astryx-theme="neutral"][data-theme="dark"] {
+    --color-background-body: #141416;
+    --color-background-card: #1c1d20;
+    --color-background-surface: #232429;
+    --color-background-muted: #18191c;
+    --color-background-popover: #232429;
+    --color-border: rgba(255, 255, 255, 0.1);
+    --color-border-emphasized: rgba(255, 255, 255, 0.2);
+  }
 }
 
 html,
 body {
   min-height: 100%;
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-}
-
-body {
-  font-family: Inter, Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--color-background-body);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-.font-mono {
+.font-mono,
+.tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
 ::selection {
-  background: var(--accent-soft);
-  color: var(--accent-primary);
+  background: var(--color-accent-muted);
+  color: var(--color-text-primary);
 }
 
 ::-webkit-scrollbar {
@@ -63,15 +56,15 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-canvas);
+  background: var(--color-background-body);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border: 2px solid var(--bg-canvas);
-  border-radius: 9999px;
+  background: var(--color-border-emphasized);
+  border: 2px solid var(--color-background-body);
+  border-radius: var(--radius-full);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
+  background: var(--color-text-secondary);
 }

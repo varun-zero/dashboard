@@ -68,21 +68,88 @@ export interface Quota {
   general_remaining: number;
 }
 
+export interface HealthStatus {
+  ok: boolean;
+  app: string;
+  client_secrets_present: boolean;
+}
+
+export type SourceMode = "hashtag" | "search" | "channel_shorts" | "url";
+export type UploadWindow = "24h" | "7d" | "30d" | "90d" | "custom" | "any";
+export type DurationBand = "any_short" | "sweet_spot" | "ultra_short";
+export type LeadSortBy = "velocity" | "outlier_ratio" | "views" | "newest";
+
 export interface Lead {
   id: number;
   channel_id: number;
   platform: string;
   source_url: string;
+  video_id: string;
   source_title: string;
   creator_name: string;
   creator_subscribers: number;
   views: number;
+  views_per_day: number;
   outlier_ratio: number;
   duration_sec: number;
+  upload_date: string;
+  hashtags: string[];
+  hashtags_json: string;
+  source_mode: SourceMode | string;
+  thumbnail_url: string;
+  is_short: boolean;
+  width: number;
+  height: number;
   transcript_or_notes: string;
   hook_breakdown: string;
   status: "new" | "saved" | "promoted" | "dismissed";
   discovered_at: string;
+}
+
+export interface ScanRequestPayload {
+  channel_id: number;
+  source_mode: SourceMode;
+  query?: string;
+  hashtags?: string[];
+  handles?: string[];
+  url?: string;
+  upload_window: UploadWindow;
+  max_age_days?: number | null;
+  min_views: number;
+  min_ratio: number;
+  duration_band: DurationBand;
+  sort_by: LeadSortBy;
+  shorts_only: boolean;
+  exclude_terms?: string[];
+  max_results: number;
+}
+
+export interface ScanJob {
+  scan_id: string;
+  channel_id: number;
+  source_mode: SourceMode;
+  label: string;
+  status: "queued" | "running" | "completed" | "failed";
+  stage: string;
+  checked: number;
+  total_candidates: number;
+  matched: number;
+  created: number;
+  skipped: number;
+  rejected_breakdown: Record<string, number>;
+  message: string;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface BulkDismissPayload {
+  channel_id?: number | null;
+  status?: "new" | "saved" | "promoted" | "dismissed" | null;
+  older_than_days?: number | null;
+  non_shorts_only?: boolean;
+  max_views?: number | null;
+  lead_ids?: number[];
 }
 
 export interface Clip {
@@ -105,6 +172,16 @@ export interface Clip {
   status: string;
   youtube_video_id: string | null;
   error_log: string | null;
+  postmortem_status: PostmortemStatus;
+  times_normal: number;
+  hook_shape: string;
+  engine_used: string;
+  parent_clip_id: number | null;
+  clip_views: number;
+  clip_apv_pct: number;
+  clip_shares: number;
+  clip_likes: number;
+  clip_duration_sec: number;
   created_at: string;
   published_at: string | null;
 }
@@ -153,6 +230,8 @@ export interface ActionResult {
   message: string;
   id: number | null;
   count: number | null;
+  scan_id?: string | null;
+  rejected?: Record<string, number> | null;
 }
 
 export interface GeminiPacket {
@@ -178,4 +257,159 @@ export interface UploadResult {
   thumbnail_applied: boolean;
   probe: Record<string, unknown>;
   clip: Clip;
+}
+
+export type HookFormatType =
+  | "talking_head"
+  | "debate"
+  | "explainer"
+  | "list"
+  | "story"
+  | "demo";
+
+export type ContentMapStatus =
+  | "worked_for_others"
+  | "in_progress"
+  | "made_by_you"
+  | "skip";
+
+export type RecommendedEngine = "remotion" | "hyperframes";
+export type LessonConfidence = "hunch" | "validated";
+export type LessonStatus = "pending_approval" | "approved" | "rejected";
+export type PostmortemStatus = "pending" | "hit" | "flop" | "neutral";
+
+export interface HookBankEntry {
+  id: number;
+  channel_id: number;
+  lead_id: number | null;
+  clip_id: number | null;
+  source_url: string;
+  first_spoken_line: string;
+  on_screen_hook: string;
+  hook_shape: string;
+  format_type: HookFormatType | string;
+  duration_sec: number;
+  views: number;
+  outlier_ratio: number;
+  is_own_hit: boolean;
+  created_at: string;
+}
+
+export interface HookShapePattern {
+  hook_shape: string;
+  count: number;
+  own_hits: number;
+  avg_outlier_ratio: number;
+  example_first_spoken_line: string;
+  example_on_screen_hook: string;
+}
+
+export interface ContentMapEntry {
+  id: number;
+  channel_id: number;
+  theme: string;
+  topic: string;
+  status: ContentMapStatus;
+  outlier_count: number;
+  best_hook_shape: string;
+  recommended_engine: RecommendedEngine | string;
+  last_clip_id: number | null;
+  notes: string;
+  updated_at: string;
+}
+
+export interface ContentMapThemeGroup {
+  theme: string;
+  topics: ContentMapEntry[];
+}
+
+export interface ChannelLesson {
+  id: number;
+  channel_id: number;
+  lesson_text: string;
+  evidence_clip_ids: number[];
+  evidence_clip_ids_json: string;
+  evidence_count: number;
+  confidence: LessonConfidence;
+  status: LessonStatus;
+  created_at: string;
+  approved_at: string | null;
+}
+
+export interface MemorySummary {
+  channel: Channel;
+  top_hook_shapes: HookShapePattern[];
+  hook_bank: HookBankEntry[];
+  hook_bank_total: number;
+  content_map_by_theme: ContentMapThemeGroup[];
+  content_map_status_counts: Record<string, number>;
+  lessons_pending: ChannelLesson[];
+  lessons_approved: ChannelLesson[];
+  lessons_rejected_count: number;
+}
+
+export interface PostmortemBaseline {
+  sample_size: number;
+  building_baseline: boolean;
+  median_views: number;
+  median_apv_pct: number;
+  median_shares_per_1k: number;
+  median_likes_per_1k: number;
+}
+
+export interface PostmortemClipResult {
+  clip_id: number;
+  title: string;
+  youtube_video_id: string | null;
+  published_at: string | null;
+  age_hours: number;
+  views: number;
+  apv_pct: number;
+  shares: number;
+  likes: number;
+  duration_sec: number;
+  hook_shape: string;
+  engine_used: string;
+  postmortem_status: PostmortemStatus;
+  times_normal: number;
+  shares_vs_normal: number;
+  note: string;
+  auto_logged_hook_id: number | null;
+  remix_prompt: string | null;
+  lesson_draft_packet: string | null;
+  suggested_lesson_text: string | null;
+}
+
+export interface PostmortemRunResult {
+  channel_id: number;
+  channel_name: string;
+  baseline: PostmortemBaseline;
+  evaluated_count: number;
+  hits_count: number;
+  flops_count: number;
+  neutrals_count: number;
+  results: PostmortemClipResult[];
+}
+
+export interface PostmortemOverview {
+  channel_id: number;
+  channel_name: string;
+  channel_slug: string;
+  baseline: PostmortemBaseline;
+  ready_for_review: PostmortemClipResult[];
+  recent_evaluated: PostmortemClipResult[];
+}
+
+export interface ChannelActivityPoint {
+  date: string;
+  views: number;
+  published_count: number;
+}
+
+export interface ChannelActivity {
+  channel_id: number;
+  days: number;
+  total_views: number;
+  total_published: number;
+  points: ChannelActivityPoint[];
 }

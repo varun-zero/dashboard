@@ -3,20 +3,95 @@ import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import type { CaptionWord, ThemeData } from "../types";
 import { SAFE_ZONE } from "../constants";
 
-const CHUNK_SIZE = 3;
+const TARGET_WORDS = 3;
+const MAX_WORDS = 4;
+const MIN_HOLD_SEC = 0.45;
+const MAX_WPS = 3.5;
+const MAX_PULL_CHARS = 22;
+const PHRASE_GAP_SEC = 0.65;
+
+const HANGING_CONNECTORS = new Set([
+  "the",
+  "a",
+  "an",
+  "and",
+  "but",
+  "or",
+  "to",
+  "of",
+  "in",
+  "for",
+  "with",
+  "on",
+  "at",
+  "is",
+  "are",
+]);
+
+const cleanToken = (word: string) =>
+  word
+    .trim()
+    .replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "")
+    .toLowerCase();
+
+const endsPhrase = (curr: CaptionWord, next?: CaptionWord) => {
+  if (!next) return true;
+  if (/[.!?]+["')\]]*$/.test(curr.word.trim())) return true;
+  return next.start - curr.end > PHRASE_GAP_SEC;
+};
 
 const chunk = (words: CaptionWord[]) => {
-  const groups: { start: number; end: number; words: CaptionWord[] }[] = [];
-  for (let i = 0; i < words.length; i += CHUNK_SIZE) {
-    const slice = words.slice(i, i + CHUNK_SIZE);
-    if (!slice.length) continue;
-    groups.push({
-      start: slice[0].start,
-      end: Math.max(slice[slice.length - 1].end, slice[0].start + 0.15),
-      words: slice,
-    });
+  const rawGroups: CaptionWord[][] = [];
+  let i = 0;
+  while (i < words.length) {
+    const group: CaptionWord[] = [];
+    while (i < words.length && group.length < TARGET_WORDS) {
+      const curr = words[i];
+      const next = words[i + 1];
+      group.push(curr);
+      i += 1;
+      if (endsPhrase(curr, next)) break;
+    }
+
+    while (group.length > 0 && i < words.length) {
+      const last = group[group.length - 1];
+      const next = words[i];
+      if (endsPhrase(last, next) || !HANGING_CONNECTORS.has(cleanToken(last.word))) {
+        break;
+      }
+      const candidateText = [...group, next].map((w) => w.word).join(" ");
+      if (group.length < MAX_WORDS && candidateText.length <= MAX_PULL_CHARS) {
+        group.push(next);
+        i += 1;
+        if (endsPhrase(next, words[i])) break;
+      } else if (group.length > 1) {
+        group.pop();
+        i -= 1;
+      } else {
+        group.push(next);
+        i += 1;
+        break;
+      }
+    }
+
+    if (group.length > 0) rawGroups.push(group);
   }
-  return groups;
+
+  return rawGroups.map((group, idx) => {
+    const start = group[0].start;
+    const naturalEnd = group[group.length - 1].end;
+    const desiredEnd = Math.max(naturalEnd, start + MIN_HOLD_SEC, start + group.length / MAX_WPS);
+    let end = desiredEnd;
+    if (idx + 1 < rawGroups.length) {
+      const nextStart = rawGroups[idx + 1][0].start;
+      end = nextStart > start + 0.15 ? Math.min(desiredEnd, Math.max(naturalEnd, nextStart - 0.01)) : Math.max(naturalEnd, start + 0.15);
+    }
+    return {
+      start,
+      end: Math.max(end, start + 0.15),
+      words: group,
+    };
+  });
 };
 
 export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData }> = ({
@@ -32,7 +107,7 @@ export const KineticCaptions: React.FC<{ words: CaptionWord[]; theme: ThemeData 
     position: "absolute",
     left: SAFE_ZONE.left,
     right: SAFE_ZONE.right,
-    bottom: SAFE_ZONE.bottom - 40,
+    bottom: SAFE_ZONE.bottom,
     minHeight: 160,
     display: "flex",
     alignItems: "flex-end",

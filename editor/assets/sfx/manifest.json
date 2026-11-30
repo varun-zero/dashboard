@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "assets": {
+    "whoosh_soft": {
+      "path": "whoosh/whoosh_soft.wav",
+      "category": "whoosh",
+      "default_volume": 0.22,
+      "notes": "Subtle card enter whoosh"
+    },
+    "pop_clean": {
+      "path": "pop/pop_clean.wav",
+      "category": "pop",
+      "default_volume": 0.24,
+      "notes": "Crisp stat or callout pop"
+    },
+    "impact_sub": {
+      "path": "impact/impact_sub.wav",
+      "category": "impact",
+      "default_volume": 0.45,
+      "in_gap": true,
+      "notes": "Low sub hit during silence gap"
+    },
+    "ui_click_soft": {
+      "path": "ui_click/ui_click_soft.wav",
+      "category": "ui_click",
+      "default_volume": 0.2,
+      "notes": "Minimal ByteCutsFM UI tap"
+    },
+    "riser_short": {
+      "path": "riser/riser_short.wav",
+      "category": "riser",
+      "default_volume": 0.28,
+      "notes": "Short 1s tension riser"
+    },
+    "ding_stat": {
+      "path": "ding/ding_stat.wav",
+      "category": "ding",
+      "default_volume": 0.22,
+      "notes": "Clean chime on verified benchmark"
+    },
+    "transition_snap": {
+      "path": "transition/transition_snap.wav",
+      "category": "transition",
+      "default_volume": 0.25,
+      "notes": "Rare scene-change accent"
+    },
+    "bed_dark_pulse": {
+      "path": "music_beds/bed_dark_pulse.mp3",
+      "category": "music_beds",
+      "default_volume": 0.08,
+      "notes": "Subtle dark ambient bed"
+    }
+  }
+}

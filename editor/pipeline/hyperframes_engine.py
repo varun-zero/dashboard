@@ -4,17 +4,18 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from editor.pipeline.caption_chunker import chunk_captions
 from editor.pipeline.spec_schema import EditSpec
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 HF_DIR = ROOT_DIR / "editor" / "hyperframes"
 THEMES_DIR = ROOT_DIR / "editor" / "themes"
 
-# Hardcoded YouTube Shorts safe-zone padding (1080x1920)
-SAFE_TOP = 230
-SAFE_BOTTOM = 590
+# Conservative YouTube Shorts mobile safe-zone padding (1080x1920)
+SAFE_TOP = 288
+SAFE_BOTTOM = 672
 SAFE_LEFT = 48
-SAFE_RIGHT = 175
+SAFE_RIGHT = 192
 
 MIN_NODE_MAJOR = 22
 
@@ -44,17 +45,7 @@ def check_node_version() -> tuple[int, str]:
 
 
 def _chunk_captions(words: list[dict], chunk_size: int = 3) -> list[dict]:
-    chunks = []
-    for i in range(0, len(words), chunk_size):
-        group = words[i : i + chunk_size]
-        if not group:
-            continue
-        chunks.append({
-            "start": group[0]["start"],
-            "end": max(group[-1]["end"], group[0]["start"] + 0.15),
-            "words": group,
-        })
-    return chunks
+    return chunk_captions(words, target_words=chunk_size, max_words=4, min_hold_sec=0.45, max_wps=3.5)
 
 
 def build_hyperframes_project(spec: EditSpec, build_dir: Path) -> Path:
@@ -112,13 +103,14 @@ def build_hyperframes_project(spec: EditSpec, build_dir: Path) -> Path:
     hook_html = ""
     hook_tweens = ""
     if spec.hook.headline and spec.hook.duration_sec > 0:
+        hook_dur = max(2.2, min(3.5, float(spec.hook.duration_sec)))
         hook_html = f"""
         <div id="hook-card" class="hook-card">
           <div class="hook-headline">{html.escape(spec.hook.headline)}</div>
           {f'<div class="hook-subtext">{html.escape(spec.hook.subtext)}</div>' if spec.hook.subtext else ''}
         </div>
         """
-        exit_t = max(spec.hook.duration_sec - 0.35, 0.2)
+        exit_t = max(hook_dur - 0.35, 1.2)
         hook_tweens = f"""
         tl.from("#hook-card", {{ y: -28, opacity: 0, duration: 0.35, ease: "power3.out" }}, 0);
         tl.to("#hook-card", {{ y: -18, opacity: 0, duration: 0.3, ease: "power2.in" }}, {exit_t:.3f});
@@ -160,6 +152,7 @@ def build_hyperframes_project(spec: EditSpec, build_dir: Path) -> Path:
     .caption-line {{
       position: absolute; bottom: 0; left: 0; right: 0; text-align: center; opacity: 0;
       font-size: 56px; font-weight: 900; line-height: 1.18; color: {theme["text_color"]};
+      background: {theme["caption_bg"]}; padding: 10px 18px; border-radius: 12px;
       text-shadow: 0 4px 14px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.95);
     }}
     .cap-word {{ display: inline-block; margin: 0 5px; transform-origin: center bottom; }}

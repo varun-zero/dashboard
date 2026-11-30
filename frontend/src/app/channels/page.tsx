@@ -2,8 +2,28 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, KeyRound, Link2, Pencil, Plus, Save, Trash2, Unplug } from "lucide-react";
+import { Button } from "@astryxdesign/core/Button";
+import { Collapsible } from "@astryxdesign/core/Collapsible";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch } from "@/lib/api";
-import { Badge, Button, EmptyState, ErrorBanner, Field, Input, LoadingState, PageHeader, Panel, PanelHeader, Select, Textarea } from "@/components/ui";
+import {
+  Badge,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Input,
+  LoadingState,
+  NoticeBanner,
+  PageHeader,
+  Panel,
+  PanelHeader,
+  Select,
+  Textarea,
+} from "@/components/ui";
 import type { Channel, CredentialStatus } from "@/types";
 
 type Draft = {
@@ -18,14 +38,27 @@ type Draft = {
 };
 
 const emptyDraft: Draft = {
-  name: "", slug: "", niche_category: "", target_daily_uploads: 1,
-  slot_1_time: "09:00", slot_2_time: "20:00",
-  timezone: "America/New_York", gemini_rulebook: "",
+  name: "",
+  slug: "",
+  niche_category: "",
+  target_daily_uploads: 1,
+  slot_1_time: "09:00",
+  slot_2_time: "20:00",
+  timezone: "America/New_York",
+  gemini_rulebook: "",
 };
 
 const TIMEZONES = [
-  "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
-  "Europe/London", "Europe/Berlin", "Asia/Kolkata", "Asia/Singapore", "Australia/Sydney", "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "Europe/London",
+  "Europe/Berlin",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Australia/Sydney",
+  "UTC",
 ];
 
 export default function ChannelsPage() {
@@ -61,12 +94,14 @@ export default function ChannelsPage() {
     void load();
     const params = new URLSearchParams(window.location.search);
     const oauth = params.get("oauth");
-    if (oauth === "connected") setNotice("Connected");
-    if (oauth === "denied") setError("OAuth denied");
+    if (oauth === "connected") setNotice("YouTube channel connected.");
+    if (oauth === "denied") setError("OAuth authorization was denied.");
   }, [load]);
 
   const runTask = async (task: () => Promise<unknown>, message: string) => {
-    setBusy(true); setError(null); setNotice(null);
+    setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
       await task();
       setNotice(message);
@@ -80,7 +115,9 @@ export default function ChannelsPage() {
 
   const save = async () => {
     if (!draft.name.trim()) return;
-    setBusy(true); setError(null); setNotice(null);
+    setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
       const payload = {
         name: draft.name,
@@ -93,11 +130,17 @@ export default function ChannelsPage() {
         gemini_rulebook: draft.gemini_rulebook,
       };
       if (editingId) {
-        await apiFetch(`/api/channels/${editingId}`, { method: "PATCH", body: JSON.stringify(payload) });
-        setNotice("Saved");
+        await apiFetch(`/api/channels/${editingId}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        setNotice("Channel updated.");
       } else {
-        await apiFetch<Channel>("/api/channels", { method: "POST", body: JSON.stringify(payload) });
-        setNotice("Created");
+        await apiFetch<Channel>("/api/channels", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        setNotice("Channel created.");
       }
       setDraft(emptyDraft);
       setEditingId(null);
@@ -112,18 +155,26 @@ export default function ChannelsPage() {
   const edit = (channel: Channel) => {
     setEditingId(channel.id);
     setDraft({
-      name: channel.name, slug: channel.slug, niche_category: channel.niche_category,
+      name: channel.name,
+      slug: channel.slug,
+      niche_category: channel.niche_category,
       target_daily_uploads: channel.target_daily_uploads,
-      slot_1_time: channel.slot_1_time, slot_2_time: channel.slot_2_time,
-      timezone: channel.timezone, gemini_rulebook: channel.gemini_rulebook,
+      slot_1_time: channel.slot_1_time,
+      slot_2_time: channel.slot_2_time,
+      timezone: channel.timezone,
+      gemini_rulebook: channel.gemini_rulebook,
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const connect = async (channel: Channel) => {
-    setOauthBusy(channel.id); setError(null); setNotice(null);
+    setOauthBusy(channel.id);
+    setError(null);
+    setNotice(null);
     try {
-      const result = await apiFetch<{ authorization_url: string }>(`/api/channels/oauth/start?channel_id=${channel.id}`);
+      const result = await apiFetch<{ authorization_url: string }>(
+        `/api/channels/oauth/start?channel_id=${channel.id}`
+      );
       window.location.assign(result.authorization_url);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -146,105 +197,269 @@ export default function ChannelsPage() {
     <>
       <PageHeader
         title="Channels"
-        right={<Badge tone={credentials?.client_secrets_present ? "ok" : "danger"}>
-          <KeyRound size={11} /> {credentials?.client_secrets_present ? "Credentials ready" : "Credentials missing"}
-        </Badge>}
+        subtitle="Manage Brand Account OAuth tokens, upload ramp slots, and channel rulebooks."
+        right={
+          <Badge
+            tone={credentials?.client_secrets_present ? "ok" : "danger"}
+            icon={<KeyRound size={12} />}
+          >
+            {credentials?.client_secrets_present ? "Credentials ready" : "Credentials missing"}
+          </Badge>
+        }
       />
+
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
-      {notice && <div className="mb-4 rounded-[8px] border border-ok-border bg-ok-bg px-3 py-2 font-mono text-[11px] text-ok">{notice}</div>}
+      <NoticeBanner message={notice} onDismiss={() => setNotice(null)} />
 
       {loading ? (
-        <Panel><LoadingState /></Panel>
+        <Panel>
+          <LoadingState />
+        </Panel>
       ) : (
         <div className="grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)]">
           <Panel>
             <PanelHeader title={editingId ? `Edit Channel #${editingId}` : "Add Channel"} />
-            <div className="space-y-4 p-4">
-              <Field label="Channel Name"><Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
+            <VStack gap={4} padding={4}>
+              <Field label="Channel Name">
+                <Input
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  placeholder="e.g. WaveCutsFM"
+                />
+              </Field>
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Slug (Auto)"><Input value={draft.slug} onChange={(e) => setDraft({ ...draft, slug: e.target.value })} /></Field>
-                <Field label="Niche Category"><Input value={draft.niche_category} onChange={(e) => setDraft({ ...draft, niche_category: e.target.value })} /></Field>
+                <Field label="Slug (auto)">
+                  <Input
+                    value={draft.slug}
+                    onChange={(e) => setDraft({ ...draft, slug: e.target.value })}
+                    placeholder="wavecutsfm"
+                  />
+                </Field>
+                <Field label="Niche Category">
+                  <Input
+                    value={draft.niche_category}
+                    onChange={(e) => setDraft({ ...draft, niche_category: e.target.value })}
+                    placeholder="Music & Culture"
+                  />
+                </Field>
                 <Field label="Daily Ramp">
-                  <Select value={draft.target_daily_uploads} onChange={(e) => setDraft({ ...draft, target_daily_uploads: Number(e.target.value) })}>
-                    <option value={1}>1 / day</option><option value={2}>2 / day</option>
+                  <Select
+                    value={draft.target_daily_uploads}
+                    onChange={(e) =>
+                      setDraft({ ...draft, target_daily_uploads: Number(e.target.value) })
+                    }
+                  >
+                    <option value={1}>1 / day</option>
+                    <option value={2}>2 / day</option>
                   </Select>
                 </Field>
                 <Field label="Timezone">
-                  <Select value={draft.timezone} onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}>
-                    {TIMEZONES.map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+                  <Select
+                    value={draft.timezone}
+                    onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
+                  >
+                    {TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
                   </Select>
                 </Field>
-                <Field label="Slot 1"><Input type="time" value={draft.slot_1_time} onChange={(e) => setDraft({ ...draft, slot_1_time: e.target.value })} /></Field>
-                <Field label="Slot 2"><Input type="time" value={draft.slot_2_time} onChange={(e) => setDraft({ ...draft, slot_2_time: e.target.value })} /></Field>
+                <Field label="Slot 1">
+                  <Input
+                    type="time"
+                    value={draft.slot_1_time}
+                    onChange={(e) => setDraft({ ...draft, slot_1_time: e.target.value })}
+                  />
+                </Field>
+                <Field label="Slot 2">
+                  <Input
+                    type="time"
+                    value={draft.slot_2_time}
+                    onChange={(e) => setDraft({ ...draft, slot_2_time: e.target.value })}
+                  />
+                </Field>
               </div>
               <Field label="Gemini Rulebook">
-                <Textarea value={draft.gemini_rulebook} onChange={(e) => setDraft({ ...draft, gemini_rulebook: e.target.value })} className="h-36 font-mono text-[11px]" />
+                <Textarea
+                  value={draft.gemini_rulebook}
+                  onChange={(e) => setDraft({ ...draft, gemini_rulebook: e.target.value })}
+                  className="h-36 font-mono text-[12px]"
+                  placeholder="Channel voice, caption rules, and originality checklist..."
+                />
               </Field>
-              <div className="flex gap-2">
-                <Button variant="primary" onClick={save} disabled={busy || !draft.name.trim()}>
-                  {editingId ? <Save size={14} /> : <Plus size={14} />} {editingId ? "Save channel" : "Save channel"}
-                </Button>
-                {editingId && <Button onClick={() => { setEditingId(null); setDraft(emptyDraft); }}>Cancel</Button>}
-              </div>
-            </div>
+              <HStack gap={2}>
+                <Button
+                  variant="primary"
+                  label={editingId ? "Update channel" : "Create channel"}
+                  icon={editingId ? <Save size={14} /> : <Plus size={14} />}
+                  isDisabled={busy || !draft.name.trim()}
+                  isLoading={busy}
+                  onClick={() => void save()}
+                />
+                {editingId && (
+                  <Button
+                    variant="secondary"
+                    label="Cancel"
+                    onClick={() => {
+                      setEditingId(null);
+                      setDraft(emptyDraft);
+                    }}
+                  />
+                )}
+              </HStack>
+            </VStack>
           </Panel>
 
           <Panel>
-            <PanelHeader title={`Registered Channels · ${credentials?.connected_channels ?? 0} Connected`} />
+            <PanelHeader
+              title="Registered Channels"
+              subtitle={`${credentials?.connected_channels ?? 0} of ${channels.length} connected via YouTube OAuth`}
+            />
             {channels.length === 0 ? (
-              <EmptyState>No channels</EmptyState>
+              <EmptyState
+                title="No channels registered"
+                description="Create a channel profile on the left to connect YouTube OAuth and schedule Shorts."
+              />
             ) : (
               <div className="divide-y divide-hairline">
                 {channels.map((channel) => (
-                  <div key={channel.id} className="p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-[13px] font-semibold tracking-[-0.02em] text-ink">{channel.name}</h3>
-                          <Badge tone={channel.is_authenticated ? "ok" : "danger"}>{channel.is_authenticated ? "Connected" : "Not linked"}</Badge>
-                          {copied === channel.id && <Check size={13} className="text-ok" />}
-                        </div>
-                        <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.06em] text-secondary">
-                          {channel.niche_category} <span className="text-hairline">·</span> {channel.target_daily_uploads}/day <span className="text-hairline">·</span> {channel.slot_1_time} {channel.timezone}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                  <VStack key={channel.id} gap={3} padding={4}>
+                    <HStack justify="between" align="start" wrap="wrap" gap={3}>
+                      <VStack gap={1} className="min-w-0">
+                        <HStack gap={2} align="center" wrap="wrap">
+                          <Heading level={4}>{channel.name}</Heading>
+                          <Badge tone={channel.is_authenticated ? "ok" : "danger"}>
+                            {channel.is_authenticated ? "Connected" : "Not linked"}
+                          </Badge>
+                          {copied === channel.id && (
+                            <Check size={14} className="text-ok" aria-label="Copied" />
+                          )}
+                        </HStack>
+                        <Text type="supporting" color="secondary" hasTabularNumbers>
+                          {channel.niche_category} · {channel.target_daily_uploads}/day ·{" "}
+                          {channel.slot_1_time} {channel.timezone}
+                        </Text>
+                      </VStack>
+
+                      <HStack gap={2} wrap="wrap" align="center">
                         {channel.is_authenticated ? (
                           <>
-                            <Button size="sm" onClick={() => runTask(() => apiFetch(`/api/channels/${channel.id}/sync-identity`, { method: "POST" }), "Synced")} disabled={busy}>Sync ID</Button>
-                            <Button size="sm" variant="danger" onClick={() => runTask(() => apiFetch(`/api/channels/${channel.id}/disconnect`, { method: "POST" }), "Disconnected")} disabled={busy}><Unplug size={12} /> Disconnect</Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              label="Sync ID"
+                              isDisabled={busy}
+                              onClick={() =>
+                                void runTask(
+                                  () =>
+                                    apiFetch(`/api/channels/${channel.id}/sync-identity`, {
+                                      method: "POST",
+                                    }),
+                                  "Synced channel identity."
+                                )
+                              }
+                            />
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              label="Disconnect"
+                              icon={<Unplug size={13} />}
+                              isDisabled={busy}
+                              onClick={() =>
+                                void runTask(
+                                  () =>
+                                    apiFetch(`/api/channels/${channel.id}/disconnect`, {
+                                      method: "POST",
+                                    }),
+                                  "Channel disconnected."
+                                )
+                              }
+                            />
                           </>
                         ) : (
-                          <Button size="sm" variant="primary" onClick={() => connect(channel)} disabled={!credentials?.client_secrets_present || oauthBusy === channel.id}>
-                            <Link2 size={12} /> {oauthBusy === channel.id ? "Connecting" : "Connect YouTube"}
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            label={oauthBusy === channel.id ? "Connecting..." : "Connect YouTube"}
+                            icon={<Link2 size={13} />}
+                            isLoading={oauthBusy === channel.id}
+                            isDisabled={
+                              !credentials?.client_secrets_present || oauthBusy === channel.id
+                            }
+                            onClick={() => void connect(channel)}
+                          />
                         )}
-                        <Button size="sm" onClick={() => edit(channel)} disabled={busy}><Pencil size={12} /> Edit</Button>
-                        <Button size="sm" variant="danger" onClick={() => runTask(() => apiFetch(`/api/channels/${channel.id}`, { method: "DELETE" }), "Deleted")} disabled={busy}><Trash2 size={12} /></Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          label="Edit"
+                          icon={<Pencil size={13} />}
+                          isDisabled={busy}
+                          onClick={() => edit(channel)}
+                        />
+                        <IconButton
+                          size="sm"
+                          variant="destructive"
+                          label={`Delete ${channel.name}`}
+                          tooltip={`Delete ${channel.name}`}
+                          icon={<Trash2 size={13} />}
+                          isDisabled={busy}
+                          onClick={() =>
+                            void runTask(
+                              () => apiFetch(`/api/channels/${channel.id}`, { method: "DELETE" }),
+                              `Deleted ${channel.name}.`
+                            )
+                          }
+                        />
+                      </HStack>
+                    </HStack>
+
+                    <div className="grid grid-cols-1 gap-px overflow-hidden rounded-element border border-hairline bg-hairline sm:grid-cols-2">
+                      <div className="min-w-0 bg-subtle px-3 py-2.5">
+                        <Text type="supporting" color="secondary">
+                          YouTube Channel ID
+                        </Text>
+                        <div className="mt-0.5 truncate font-mono text-[12px] text-ink">
+                          {channel.youtube_channel_id ?? "--"}
+                        </div>
+                      </div>
+                      <div className="min-w-0 bg-subtle px-3 py-2.5">
+                        <Text type="supporting" color="secondary">
+                          Token File
+                        </Text>
+                        <HStack justify="between" align="center" gap={2} className="mt-0.5">
+                          <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
+                            {channel.token_file_path ?? "--"}
+                          </span>
+                          {channel.token_file_path && (
+                            <IconButton
+                              size="sm"
+                              variant="ghost"
+                              label={`Copy token path for ${channel.name}`}
+                              icon={<Copy size={13} />}
+                              onClick={() => void copyToken(channel)}
+                            />
+                          )}
+                        </HStack>
                       </div>
                     </div>
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <div className="min-w-0 rounded-[8px] border border-hairline bg-subtle px-3 py-2">
-                        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">YouTube Channel ID</div>
-                        <div className="mt-1 truncate font-mono text-[11px] text-ink">{channel.youtube_channel_id ?? "--"}</div>
-                      </div>
-                      <div className="min-w-0 rounded-[8px] border border-hairline bg-subtle px-3 py-2">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">
-                          <span>Token File</span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink">{channel.token_file_path ?? "--"}</span>
-                          {channel.token_file_path && <button onClick={() => copyToken(channel)} className="text-quiet hover:text-ink" aria-label="Copy token path"><Copy size={12} /></button>}
-                        </div>
-                      </div>
-                    </div>
+
                     {channel.gemini_rulebook && (
-                      <details className="mt-2">
-                        <summary className="cursor-pointer font-mono text-[10px] uppercase tracking-[0.06em] text-secondary hover:text-ink">Gemini Rulebook</summary>
-                        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-[8px] border border-hairline bg-subtle p-3 font-mono text-[10px] leading-relaxed text-secondary">{channel.gemini_rulebook}</pre>
-                      </details>
+                      <Collapsible
+                        defaultIsOpen={false}
+                        trigger={
+                          <Text type="supporting" weight="medium" color="secondary">
+                            Gemini Rulebook
+                          </Text>
+                        }
+                      >
+                        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-element border border-hairline bg-subtle p-3 font-mono text-[11px] leading-relaxed text-secondary">
+                          {channel.gemini_rulebook}
+                        </pre>
+                      </Collapsible>
                     )}
-                  </div>
+                  </VStack>
                 ))}
               </div>
             )}

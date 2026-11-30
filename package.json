@@ -1,0 +1,11 @@
+{
+  "name": "yt-command-center",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node -e \"require('child_process').execSync('npm --prefix frontend run build',{stdio:'inherit',env:{...process.env,NODE_ENV:'production'}})\"",
+    "start": "npm --prefix frontend run start -- -H 0.0.0.0 -p 3000",
+    "lint": "npm --prefix frontend run typecheck"
+  }
+}

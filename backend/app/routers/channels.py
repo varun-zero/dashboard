@@ -1,10 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.database import get_db, record_quota_usage
+from app.database import SessionLocal, get_db, record_quota_usage
 from app.models import Channel
 from app.schemas import (
     ChannelCreate,
@@ -22,9 +22,11 @@ from app.schemas import (
     CredentialStatusOut,
 )
 from app.services import youtube_auth
+from app.services.youtube_auth import TokenExpiredError
 from app.services.youtube_stats import sync_channel_identity
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
+
 
 def _slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
@@ -56,8 +58,11 @@ def _sync_token_flags(db: Session, channels: list[Channel]) -> None:
     """Keep the DB flag honest if a token file was deleted outside the app."""
     changed = False
     for channel in channels:
-        token_path = youtube_auth.get_token_path(channel.slug)
-        actually_connected = bool(channel.is_authenticated and token_path.exists())
+        try:
+            token_path = youtube_auth.get_token_path(channel.slug)
+            actually_connected = bool(channel.is_authenticated and token_path.exists())
+        except ValueError:
+            actually_connected = False
         if actually_connected != channel.is_authenticated:
             channel.is_authenticated = actually_connected
             changed = True
@@ -106,9 +111,6 @@ def oauth_start(channel_id: int, db: Session = Depends(get_db)):
     authorization_url, _ = flow.authorization_url(
         prompt="consent", access_type="offline", include_granted_scopes="true"
     )
-    # PKCE: google-auth-oauthlib generates a code_verifier during
-    # authorization_url(). Persist it so a uvicorn reload between the redirect
-    # and the callback cannot break the token exchange.
     youtube_auth.save_oauth_state(
         state,
         channel.id,
@@ -118,14 +120,13 @@ def oauth_start(channel_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/oauth/callback")
-def oauth_callback(
+async def oauth_callback(
     request: Request,
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
-    db: Session = Depends(get_db),
 ):
-    """Google redirects here. Persist the token, then return to the UI."""
+    """Google redirects here. Persist the token off-loop, then return to the UI."""
     if error or not code or not state:
         return RedirectResponse(
             url=f"{settings.FRONTEND_URL}/channels?oauth=denied",
@@ -136,34 +137,54 @@ def oauth_callback(
     if handshake is None:
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state.")
 
-    channel = _get_channel(db, int(handshake["channel_id"]))
+    channel_id = int(handshake["channel_id"])
+    db = SessionLocal()
     try:
+        channel = _get_channel(db, channel_id)
+        channel_slug = channel.slug
+    finally:
+        db.close()
+
+    def _exchange_token():
         flow = youtube_auth.build_web_oauth_flow(state)
         saved_verifier = handshake.get("code_verifier")
         if saved_verifier:
             flow.code_verifier = saved_verifier
         flow.fetch_token(code=code)
-        creds = flow.credentials
+        return flow.credentials
+
+    try:
+        creds = await asyncio.to_thread(_exchange_token)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"OAuth token exchange failed: {exc}") from exc
 
-    token_path = youtube_auth.get_token_path(channel.slug)
-    token_path.write_text(creds.to_json(), encoding="utf-8")
-    channel.token_file_path = str(token_path)
-    channel.is_authenticated = True
-    db.commit()
+    token_path = youtube_auth.save_token_json(channel_slug, creds)
 
-    # Best effort identity sync â€” the token is already safely stored.
+    db = SessionLocal()
     try:
-        identity = sync_channel_identity(channel.slug)
-        channel.youtube_channel_id = identity["youtube_channel_id"]
+        channel = _get_channel(db, channel_id)
+        channel.token_file_path = str(token_path)
+        channel.is_authenticated = True
         db.commit()
-        record_quota_usage(db, general=1)  # channels.list
+    finally:
+        db.close()
+
+    # Best effort identity sync — runs off the event loop without holding DB locks.
+    try:
+        identity = await asyncio.to_thread(sync_channel_identity, channel_slug)
+        db = SessionLocal()
+        try:
+            channel = _get_channel(db, channel_id)
+            channel.youtube_channel_id = identity["youtube_channel_id"]
+            db.commit()
+            record_quota_usage(db, general=1)  # channels.list
+        finally:
+            db.close()
     except Exception:
         pass
 
     return RedirectResponse(
-        url=f"{settings.FRONTEND_URL}/channels?oauth=connected&channel={channel.id}",
+        url=f"{settings.FRONTEND_URL}/channels?oauth=connected&channel={channel_id}",
         status_code=status.HTTP_302_FOUND,
     )
 
@@ -171,9 +192,12 @@ def oauth_callback(
 @router.post("/{channel_id}/disconnect")
 def disconnect_channel(channel_id: int, db: Session = Depends(get_db)):
     channel = _get_channel(db, channel_id)
-    token_path = youtube_auth.get_token_path(channel.slug)
-    if token_path.exists():
-        token_path.unlink()
+    try:
+        token_path = youtube_auth.get_token_path(channel.slug)
+        if token_path.exists():
+            token_path.unlink()
+    except ValueError:
+        pass
     channel.is_authenticated = False
     channel.token_file_path = None
     db.commit()
@@ -181,17 +205,31 @@ def disconnect_channel(channel_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{channel_id}/sync-identity")
-def sync_identity(channel_id: int, db: Session = Depends(get_db)):
-    channel = _get_channel(db, channel_id)
-    if not channel.is_authenticated:
-        raise HTTPException(status_code=400, detail="Connect this channel before syncing.")
+async def sync_identity(channel_id: int):
+    db = SessionLocal()
     try:
-        identity = sync_channel_identity(channel.slug)
+        channel = _get_channel(db, channel_id)
+        if not channel.is_authenticated:
+            raise HTTPException(status_code=400, detail="Connect this channel before syncing.")
+        slug = channel.slug
+    finally:
+        db.close()
+
+    try:
+        identity = await asyncio.to_thread(sync_channel_identity, slug)
+    except TokenExpiredError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    channel.youtube_channel_id = identity["youtube_channel_id"]
-    db.commit()
-    record_quota_usage(db, general=1)  # channels.list
+
+    db = SessionLocal()
+    try:
+        channel = _get_channel(db, channel_id)
+        channel.youtube_channel_id = identity["youtube_channel_id"]
+        db.commit()
+        record_quota_usage(db, general=1)  # channels.list
+    finally:
+        db.close()
     return {"ok": True, "identity": identity}
 
 
@@ -255,9 +293,12 @@ def update_channel(channel_id: int, payload: ChannelUpdate, db: Session = Depend
 @router.delete("/{channel_id}")
 def delete_channel(channel_id: int, db: Session = Depends(get_db)):
     channel = _get_channel(db, channel_id)
-    token_path = youtube_auth.get_token_path(channel.slug)
-    if token_path.exists():
-        token_path.unlink()
+    try:
+        token_path = youtube_auth.get_token_path(channel.slug)
+        if token_path.exists():
+            token_path.unlink()
+    except ValueError:
+        pass
     db.delete(channel)
     db.commit()
     return {"ok": True, "message": f"{channel.name} deleted."}

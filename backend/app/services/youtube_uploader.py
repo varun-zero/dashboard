@@ -1,31 +1,17 @@
-import json
-import subprocess
 import time
 from pathlib import Path
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
+
+from app.services.media_processor import inspect_media
 from app.services.youtube_auth import get_youtube_client
 
 RETRIABLE_STATUS_CODES = {500, 502, 503, 504}
 
+
 def probe_video(file_path: str) -> dict:
-    cmd = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate:format=duration",
-        "-of", "json", file_path,
-    ]
-    out = subprocess.check_output(cmd, text=True)
-    data = json.loads(out)
-    stream = data["streams"][0]
-    width = int(stream["width"])
-    height = int(stream["height"])
-    duration = float(data["format"]["duration"])
-    return {
-        "width": width,
-        "height": height,
-        "duration_sec": round(duration, 2),
-        "is_short_eligible": (height >= width) and (duration <= 180.0),
-    }
+    return inspect_media(file_path)
+
 
 def upload_short(
     slug: str,
@@ -47,7 +33,7 @@ def upload_short(
     if "#shorts" not in title.lower() and "#shorts" not in description.lower():
         description = f"{description.strip()}\n\n#Shorts".strip()
 
-    status_body = {
+    status_body: dict = {
         "privacyStatus": "private" if publish_at_iso else privacy_status,
         "selfDeclaredMadeForKids": False,
     }
@@ -85,7 +71,7 @@ def upload_short(
 
     video_id = response["id"]
     thumb_applied = False
-    if thumbnail_path and Path(thumbnail_path).exists():
+    if thumbnail_path and Path(thumbnail_path).is_file():
         # Shorts custom thumbnails apply cleanly once upload processing completes
         try:
             youtube.thumbnails().set(

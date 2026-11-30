@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.database import SessionLocal, engine  # noqa: E402
-from app.models import Base, Channel  # noqa: E402
+from app.database import SessionLocal, run_migrations  # noqa: E402
+from app.models import Channel  # noqa: E402
 
 CASTCUTS_RULEBOOK = """CHANNEL IDENTITY: CastCutsFM — creator podcasts, Twitch/Kick streamer highlights, viral interviews, and high-stakes debates.
 TARGET DEMOGRAPHIC: Global English Tier-1 viewers (US, UK, CA, AU). Stick to sharp storytelling, contrarian takes, or comedic tension; avoid inside jokes requiring long stream context.
@@ -56,7 +56,7 @@ SEED = [
 
 
 def main() -> int:
-    Base.metadata.create_all(bind=engine)
+    run_migrations()
     db = SessionLocal()
     try:
         for values in SEED:

@@ -3,8 +3,6 @@ import {
   AbsoluteFill,
   Audio,
   Video,
-  useCurrentFrame,
-  useVideoConfig,
   type CalculateMetadataFunction,
 } from "remotion";
 import { HookBanner } from "../components/HookBanner";
@@ -28,9 +26,6 @@ const stage: CSSProperties = {
 };
 
 export const ShortMaster: React.FC<EditSpecProps> = (props) => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  const time = frame / fps;
   const theme = props.theme_data;
 
   return (
@@ -44,30 +39,19 @@ export const ShortMaster: React.FC<EditSpecProps> = (props) => {
       <ProgressBar theme={theme} durationSec={props.duration_sec} />
       <HookBanner hook={props.hook} theme={theme} />
       <KineticCaptions words={props.captions} theme={theme} />
-      <div
-        style={{
-          position: "absolute",
-          left: SAFE_ZONE.left,
-          right: SAFE_ZONE.right,
-          top: SAFE_ZONE.top,
-          bottom: SAFE_ZONE.bottom,
-          border: `3px solid ${theme.safe_zone_color}44`,
-          pointerEvents: "none",
-        }}
-      />
-      <div
-        style={{
-          position: "absolute",
-          bottom: 24,
-          right: SAFE_ZONE.right,
-          color: theme.accent_color,
-          fontFamily: theme.font_family,
-          fontSize: 20,
-          opacity: time > 0.4 ? 0.8 : 0,
-        }}
-      >
-        {props.channel_slug}/{props.lead_id}
-      </div>
+      {props.show_safe_zone ? (
+        <div
+          style={{
+            position: "absolute",
+            left: SAFE_ZONE.left,
+            right: SAFE_ZONE.right,
+            top: SAFE_ZONE.top,
+            bottom: SAFE_ZONE.bottom,
+            border: `3px solid ${theme.safe_zone_color}44`,
+            pointerEvents: "none",
+          }}
+        />
+      ) : null}
     </AbsoluteFill>
   );
 };

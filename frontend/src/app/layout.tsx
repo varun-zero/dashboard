@@ -1,24 +1,17 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import Sidebar from "@/components/Sidebar";
-import Topbar from "@/components/Topbar";
+import { AstryxProviders } from "@/components/AstryxProviders";
 
 export const metadata: Metadata = {
-  title: "YT COMMAND",
-  description: "Local-first YouTube Shorts command center.",
+  title: "YT COMMAND — CutsFM Operations",
+  description: "Local-first YouTube Shorts discovery, auditing, and publishing command center.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className="min-h-screen bg-canvas text-ink">
-        <div className="flex min-h-screen">
-          <Sidebar />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <Topbar />
-            <main className="mx-auto w-full max-w-[1400px] flex-1 px-8 py-8">{children}</main>
-          </div>
-        </div>
+    <html lang="en" data-astryx-theme="neutral" data-theme="dark" suppressHydrationWarning>
+      <body>
+        <AstryxProviders>{children}</AstryxProviders>
       </body>
     </html>
   );

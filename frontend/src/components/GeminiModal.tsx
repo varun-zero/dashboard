@@ -1,14 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Clipboard, Download, X } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { Check, Clipboard, Download } from "lucide-react";
+import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { Divider } from "@astryxdesign/core/Divider";
+import { HStack } from "@astryxdesign/core/HStack";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
+import { API_BASE, apiFetch } from "@/lib/api";
 import type { Clip, GeminiPacket } from "@/types";
-import { Badge, Button, ErrorBanner, Textarea } from "./ui";
+import { Badge, ErrorBanner, Textarea } from "./ui";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-export default function GeminiModal({ clip, onClose, onApplied }: {
+export default function GeminiModal({
+  clip,
+  onClose,
+  onApplied,
+}: {
   clip: Clip | null;
   onClose: () => void;
   onApplied: (clip: Clip) => void;
@@ -29,13 +38,19 @@ export default function GeminiModal({ clip, onClose, onApplied }: {
     setError(null);
     setLoading(true);
     apiFetch<GeminiPacket>(`/api/queue/clips/${clip.id}/gemini-packet`)
-      .then((data) => { if (mounted) setPacket(data.packet); })
-      .catch((err) => { if (mounted) setError(err instanceof Error ? err.message : String(err)); })
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; };
+      .then((data) => {
+        if (mounted) setPacket(data.packet);
+      })
+      .catch((err) => {
+        if (mounted) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
   }, [clip]);
-
-  if (!clip) return null;
 
   const copy = async () => {
     try {
@@ -50,6 +65,7 @@ export default function GeminiModal({ clip, onClose, onApplied }: {
   };
 
   const apply = async () => {
+    if (!clip) return;
     setSaving(true);
     setError(null);
     try {
@@ -67,73 +83,111 @@ export default function GeminiModal({ clip, onClose, onApplied }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" role="dialog" aria-modal="true">
-      <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-card border border-hairline bg-surface shadow-card">
-        <div className="flex h-12 items-center justify-between border-b border-hairline px-5">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">Gemini Review</h2>
-            {clip.gemini_verdict !== "pending" && (
-              <Badge tone={clip.gemini_verdict === "approved" ? "ok" : "signal"}>
-                {clip.gemini_verdict} · {clip.gemini_score ?? "--"}/10
-              </Badge>
-            )}
-          </div>
-          <button onClick={onClose} className="text-quiet hover:text-ink" aria-label="Close"><X size={16} /></button>
-        </div>
+    <Dialog
+      isOpen={Boolean(clip)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      width={680}
+      purpose="form"
+      padding={5}
+    >
+      {clip && (
+        <VStack gap={4}>
+          <DialogHeader
+            title="Gemini Review"
+            subtitle={clip.title || `Clip #${clip.id}`}
+            hasDivider
+            onOpenChange={(open) => {
+              if (!open) onClose();
+            }}
+            endContent={
+              clip.gemini_verdict !== "pending" ? (
+                <Badge tone={clip.gemini_verdict === "approved" ? "ok" : "signal"}>
+                  {clip.gemini_verdict} · {clip.gemini_score ?? "--"}/10
+                </Badge>
+              ) : undefined
+            }
+          />
 
-        <div className="space-y-4 p-5">
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">Check packet</span>
-              <Button size="sm" variant="primary" onClick={copy} disabled={!packet || loading}>
-                {copied ? <Check size={13} /> : <Clipboard size={13} />}
-                {copied ? "Copied" : "Copy packet"}
-              </Button>
-            </div>
-            <Textarea id="gemini-packet" readOnly value={loading ? "Loading" : packet} className="h-40 font-mono text-[11px]" />
-          </div>
+          <VStack gap={2}>
+            <HStack justify="between" align="center">
+              <Text type="supporting" weight="medium" color="secondary">
+                Check packet
+              </Text>
+              <Button
+                size="sm"
+                variant="primary"
+                label={copied ? "Copied" : "Copy packet"}
+                icon={copied ? <Check size={14} /> : <Clipboard size={14} />}
+                onClick={() => void copy()}
+                isDisabled={!packet || loading}
+              />
+            </HStack>
+            <Textarea
+              id="gemini-packet"
+              readOnly
+              value={loading ? "Loading..." : packet}
+              className="h-40 font-mono text-[12px]"
+            />
+          </VStack>
 
           {clip.contact_sheet_url ? (
-            <div className="rounded-card border border-hairline bg-subtle p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">Visual QC</span>
-                <a
-                  href={`${API_BASE}${clip.contact_sheet_url}`}
-                  download
-                  className="inline-flex h-7 items-center gap-1.5 rounded-[8px] border border-hairline bg-surface px-2.5 text-[11px] font-medium text-ink hover:bg-hover"
-                >
-                  <Download size={13} /> Download Contact Sheet
-                </a>
-              </div>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={`${API_BASE}${clip.contact_sheet_url}`}
-                alt="Contact sheet"
-                className="max-h-52 w-full rounded-[8px] border border-hairline object-contain"
-              />
-            </div>
+            <Card variant="muted" padding={3} elevation="none">
+              <VStack gap={2}>
+                <HStack justify="between" align="center">
+                  <Text type="supporting" weight="medium" color="secondary">
+                    Visual QC contact sheet
+                  </Text>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    label="Download contact sheet"
+                    icon={<Download size={14} />}
+                    href={`${API_BASE}${clip.contact_sheet_url}`}
+                  />
+                </HStack>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`${API_BASE}${clip.contact_sheet_url}`}
+                  alt="Contact sheet"
+                  className="max-h-52 w-full rounded-inner border border-hairline object-contain"
+                />
+              </VStack>
+            </Card>
           ) : null}
 
-          <div>
-            <span className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">Gemini reply</span>
+          <VStack gap={2}>
+            <Text type="supporting" weight="medium" color="secondary">
+              Gemini 7-line verdict reply
+            </Text>
             <Textarea
               value={reply}
               onChange={(e) => setReply(e.target.value)}
-              placeholder={"SCORE: 9\nVERDICT: APPROVED\nTITLE: ...\nTAGS: ...\nNOTES: ...\nVISUAL_QC: PASS"}
-              className="h-36 font-mono text-[11px]"
+              placeholder={
+                "SCORE: 9\nORIGINALITY: HIGH\nVISUAL_QC: PASS\nVERDICT: APPROVED\nTITLE: ...\nTAGS: ...\nNOTES: ..."
+              }
+              className="h-36 font-mono text-[12px]"
             />
-          </div>
-        </div>
+          </VStack>
 
-        <div className="flex justify-end gap-2 border-t border-hairline px-5 py-3">
-          <Button size="sm" onClick={onClose}>Cancel</Button>
-          <Button size="sm" variant="primary" onClick={apply} disabled={saving || !reply.trim()}>
-            {saving ? "Applying" : "Apply verdict"}
-          </Button>
-        </div>
-      </div>
-    </div>
+          <Divider />
+
+          <HStack justify="end" gap={2}>
+            <Button size="sm" variant="secondary" label="Cancel" onClick={onClose} />
+            <Button
+              size="sm"
+              variant="primary"
+              label={saving ? "Applying..." : "Apply verdict"}
+              isLoading={saving}
+              isDisabled={saving || !reply.trim()}
+              onClick={() => void apply()}
+            />
+          </HStack>
+        </VStack>
+      )}
+    </Dialog>
   );
 }

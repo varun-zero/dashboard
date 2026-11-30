@@ -6,6 +6,8 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
+FFPROBE_TIMEOUT_SECONDS = 30
+
 
 def _ffprobe(file_path: str) -> dict:
     if not Path(file_path).is_file():
@@ -19,11 +21,18 @@ def _ffprobe(file_path: str) -> dict:
         file_path,
     ]
     try:
-        out = subprocess.check_output(cmd, text=True, stderr=subprocess.PIPE)
+        out = subprocess.check_output(
+            cmd,
+            text=True,
+            stderr=subprocess.PIPE,
+            timeout=FFPROBE_TIMEOUT_SECONDS,
+        )
     except FileNotFoundError as exc:
         raise RuntimeError("ffprobe is not installed or not on PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"ffprobe timed out after {FFPROBE_TIMEOUT_SECONDS}s.") from exc
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"ffprobe failed for {file_path}: {exc.stderr.strip()}") from exc
+        raise RuntimeError(f"ffprobe failed for {Path(file_path).name}: {exc.stderr.strip()}") from exc
     try:
         return json.loads(out)
     except json.JSONDecodeError as exc:
@@ -44,7 +53,7 @@ def inspect_media(file_path: str) -> dict:
     data = _ffprobe(file_path)
     streams = data.get("streams") or []
     if not streams:
-        raise RuntimeError(f"No video stream found in {file_path}")
+        raise RuntimeError(f"No video stream found in {Path(file_path).name}")
     stream = streams[0]
     width = int(stream.get("width") or 0)
     height = int(stream.get("height") or 0)

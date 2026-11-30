@@ -38,6 +38,7 @@ export interface EditSpecProps {
   hook: HookConfig;
   captions: CaptionWord[];
   theme_data: ThemeData;
+  show_safe_zone?: boolean;
 }
 
 export const defaultProps: EditSpecProps = {

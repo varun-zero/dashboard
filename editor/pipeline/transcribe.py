@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from editor.pipeline.caption_chunker import chunk_captions
 from editor.pipeline.spec_schema import WordTimestamp
 
 
@@ -52,3 +53,21 @@ def transcribe_words(
                     )
                 )
     return words
+
+
+def build_caption_chunks(
+    words: list[WordTimestamp],
+    *,
+    target_words: int = 3,
+    max_words: int = 4,
+    min_hold_sec: float = 0.45,
+    max_wps: float = 3.5,
+) -> list[dict]:
+    """Group word timestamps using the connector-safe, reading-speed-guarded chunker."""
+    return chunk_captions(
+        words,
+        target_words=target_words,
+        max_words=max_words,
+        min_hold_sec=min_hold_sec,
+        max_wps=max_wps,
+    )

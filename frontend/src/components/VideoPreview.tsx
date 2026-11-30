@@ -1,22 +1,30 @@
 "use client";
 
 import { Film } from "lucide-react";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { Center } from "@astryxdesign/core/Center";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
+import { API_BASE } from "@/lib/api";
 
 export default function VideoPreview({ src, title }: { src: string | null; title?: string }) {
   if (!src) {
     return (
-      <div className="flex aspect-[9/16] w-full flex-col items-center justify-center gap-2 rounded-card border border-hairline bg-subtle text-quiet">
-        <Film size={18} strokeWidth={1.6} />
-        <span className="font-mono text-[10px] uppercase tracking-[0.06em]">No edit attached</span>
+      <div className="aspect-[9/16] w-full overflow-hidden rounded-card border border-hairline bg-subtle">
+        <Center height="100%">
+          <VStack align="center" gap={2}>
+            <Film size={20} strokeWidth={1.6} className="text-secondary" />
+            <Text type="supporting" color="secondary">
+              No edit attached
+            </Text>
+          </VStack>
+        </Center>
       </div>
     );
   }
 
   const absolute = src.startsWith("http") ? src : `${API_BASE}${src}`;
   return (
-    <div className="relative aspect-[9/16] w-full overflow-hidden rounded-card border border-hairline bg-[#08090B]">
+    <div className="relative aspect-[9/16] w-full overflow-hidden rounded-card border border-hairline bg-canvas">
       <video
         className="h-full w-full object-contain"
         controls

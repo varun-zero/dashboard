@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
@@ -29,6 +30,8 @@ from app.schemas import (
 )
 from app.services import youtube_uploader
 from app.services.media_processor import inspect_media
+from app.services.memory import detect_unbacked_claim_warnings, get_active_memory_for_gemini
+from app.services.youtube_auth import TokenExpiredError, get_token_path
 
 router = APIRouter(prefix="/api/queue", tags=["queue"])
 
@@ -37,10 +40,64 @@ UTC = timezone.utc
 # -------------------------------------------------------- Gemini Web Bridge --
 # Verbatim foundation for the 1-click copy / paste workflow.
 
-def build_gemini_check_packet(channel_name: str, rulebook: str, lead_notes: str, clip_meta: dict) -> str:
+VISUAL_QC_INSTRUCTION = (
+    "Check the attached contact sheet: verify 9:16 framing, that all text stays inside "
+    "the amber safe-zone box, caption legibility, and zero watermarks."
+)
+
+
+def build_gemini_check_packet(
+    channel_name: str,
+    rulebook: str,
+    lead_notes: str,
+    clip_meta: dict,
+    *,
+    approved_lessons: list[dict] | None = None,
+    top_hook_shapes: list[dict] | None = None,
+    unbacked_claim_warnings: list[str] | None = None,
+) -> str:
+    memory_sections: list[str] = []
+
+    if approved_lessons:
+        lines = [
+            f"- [{item.get('confidence', 'hunch')}, {item.get('evidence_count', 1)} clip(s)] {item.get('lesson_text', '')}"
+            for item in approved_lessons[:5]
+            if item.get("lesson_text")
+        ]
+        if lines:
+            memory_sections.append(
+                "CHANNEL APPROVED LESSONS (ACTIVE RULES):\n" + "\n".join(lines)
+            )
+    else:
+        memory_sections.append(
+            "CHANNEL APPROVED LESSONS (ACTIVE RULES):\n- None approved yet."
+        )
+
+    if top_hook_shapes:
+        shape_lines = []
+        for item in top_hook_shapes[:3]:
+            shape = item.get("hook_shape", "")
+            count = item.get("count", 0)
+            example = item.get("example", "")
+            if shape:
+                suffix = f' — e.g. "{example}"' if example else ""
+                shape_lines.append(f"- {shape} ({count}x){suffix}")
+        if shape_lines:
+            memory_sections.append(
+                "PROVEN HOOK SHAPES (PATTERNS SO FAR):\n" + "\n".join(shape_lines)
+            )
+
+    if unbacked_claim_warnings:
+        warn_lines = "\n".join(f"- {w}" for w in unbacked_claim_warnings)
+        memory_sections.append(f"--- FACT-CHECK WARNINGS ---\n{warn_lines}")
+
+    memory_block = "\n\n".join(memory_sections)
+
     return f"""CHANNEL: {channel_name}
 --- CHANNEL RULEBOOK ---
 {rulebook or 'Keep hooks under 2 seconds, vertical 9:16, original transformed edit, zero watermarks, global Tier-1 English framing.'}
+
+{memory_block}
 
 --- SOURCE OUTLIER / CONCEPT NOTES ---
 {lead_notes or 'Original niche upload'}
@@ -55,36 +112,47 @@ Working Title: {clip_meta.get('title', 'Untitled')}
 Review this concept/edit against my channel rulebook and reply ONLY in this exact format:
 SCORE: <1-10>
 ORIGINALITY: <PASS or FAIL>
+VISUAL_QC: <PASS or FAIL - if FAIL, state the framing/safe-zone/caption/watermark problem>
 VERDICT: <APPROVED or REVISE>
 TITLE: <optimized Shorts title under 75 chars>
 TAGS: <comma, separated, tags>
-NOTES: <2 concise sentences on hook strength and any required fix>
-VISUAL_QC: <PASS or FAIL - if FAIL, state the framing/safe-zone/caption/watermark problem>
+NOTES: <concise pipe-delimited notes on hook strength and any required fix>
 """
 
-# The visual check is performed against the attached <basename>_contact_sheet.jpg.
-VISUAL_QC_INSTRUCTION = (
-    "Check the attached contact sheet: verify 9:16 framing, that all text stays inside "
-    "the amber safe-zone box, caption legibility, and zero watermarks."
-)
 
 def parse_gemini_verdict(raw_text: str) -> dict:
+    """Parse strict 7-line Gemini verdict (tolerating optional markdown bullets/bolding and pipe-delimited NOTES)."""
     def grab(label: str, default: str = "") -> str:
-        m = re.search(rf"^{label}:\s*(.+)$", raw_text, flags=re.IGNORECASE | re.MULTILINE)
+        # Matches e.g. "VISUAL_QC: FAIL - caption clipped", "**SCORE:** 8/10", "- NOTES: hook | pacing"
+        pattern = rf"^\s*(?:[-*•]\s*)?(?:\*\*)?{label}(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*(?:\*\*)?$"
+        m = re.search(pattern, raw_text, flags=re.IGNORECASE | re.MULTILINE)
         return m.group(1).strip() if m else default
 
-    score_match = re.search(r"(\d+)", grab("SCORE", "0"))
+    score_raw = grab("SCORE", "")
+    score_match = re.search(r"(\d+)", score_raw)
     score = int(score_match.group(1)) if score_match else None
-    verdict_raw = grab("VERDICT", "revise").lower()
-    verdict = "approved" if "approve" in verdict_raw else "revise"
-    tags = [t.strip() for t in grab("TAGS", "").split(",") if t.strip()]
+
+    originality_raw = grab("ORIGINALITY", "pass").strip()
+    originality_ok = "fail" not in originality_raw.lower()
 
     visual_raw = grab("VISUAL_QC", "pass").strip()
     visual_ok = "fail" not in visual_raw.lower()
-    notes = grab("NOTES", raw_text[:500])
+
+    verdict_raw = grab("VERDICT", "revise").lower()
+    verdict = "approved" if "approve" in verdict_raw else "revise"
+
+    tags = [t.strip() for t in grab("TAGS", "").split(",") if t.strip()]
+    notes = grab("NOTES", raw_text.strip()[:500])
+
+    prefixes: list[str] = []
+    if not originality_ok:
+        verdict = "revise"
+        prefixes.append(f"[ORIGINALITY FAIL: {originality_raw}]")
     if not visual_ok:
         verdict = "revise"
-        notes = f"[VISUAL_QC FAIL: {visual_raw}] {notes}".strip()
+        prefixes.append(f"[VISUAL_QC FAIL: {visual_raw}]")
+    if prefixes:
+        notes = f"{' '.join(prefixes)} {notes}".strip()
 
     return {
         "gemini_score": score,
@@ -92,6 +160,7 @@ def parse_gemini_verdict(raw_text: str) -> dict:
         "title": grab("TITLE", ""),
         "tags": tags,
         "gemini_notes": notes,
+        "originality_pass": originality_ok,
         "visual_qc_pass": visual_ok,
     }
 
@@ -179,12 +248,9 @@ def compute_next_publish_at(
             candidates.append((day_busy, 0 if paired else 1, candidate))
 
     if candidates:
-        # Pairing inside the 8-12h window takes priority over a quieter day;
-        # otherwise we would silently drift a 2/day channel to a 24h gap.
         candidates.sort(key=lambda item: (item[1], item[0], item[2]))
         return _to_rfc3339(candidates[0][2])
 
-    # Defensive fallback (e.g. every timezone slot in the next 8 days is past).
     return _to_rfc3339(now_utc + timedelta(hours=12))
 
 
@@ -210,9 +276,35 @@ def _ready_dir() -> Path:
     return folder
 
 
+def _archive_dir() -> Path:
+    folder = Path(settings.STORAGE_ARCHIVE_DIR).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _assert_confined_media_path(raw_path: str, *, allowed_suffixes: set[str] | None = None) -> Path:
+    """Verify a media or thumbnail path resolves strictly inside storage/ready_edits or storage/archive."""
+    resolved = Path(raw_path).resolve()
+    allowed_roots = (_ready_dir(), _archive_dir())
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
+        raise HTTPException(
+            status_code=400,
+            detail="File path must reside inside storage/ready_edits or storage/archive.",
+        )
+    if allowed_suffixes and resolved.suffix.lower() not in allowed_suffixes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file extension '{resolved.suffix}'.",
+        )
+    return resolved
+
+
 def _safe_path_in_ready(file_name: str) -> Path:
-    candidate = (_ready_dir() / Path(file_name).name).resolve()
-    if candidate.parent != _ready_dir():
+    if not file_name or "/" in file_name or "\\" in file_name or ".." in file_name:
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+    ready = _ready_dir()
+    candidate = (ready / file_name).resolve()
+    if not candidate.is_relative_to(ready) or candidate.parent != ready:
         raise HTTPException(status_code=400, detail="Invalid file name.")
     if candidate.suffix.lower() != ".mp4":
         raise HTTPException(status_code=400, detail="Only .mp4 edits can be attached.")
@@ -241,16 +333,6 @@ def _create_clip_from_path(db: Session, channel_id: int, file_path: Path, lead_i
     return clip
 
 
-def _clip_metadata(db: Session, clip: ClipQueue) -> dict:
-    meta: dict = {"title": clip.title}
-    if clip.local_file_path and Path(clip.local_file_path).is_file():
-        try:
-            meta.update(inspect_media(clip.local_file_path))
-        except Exception:
-            pass
-    return meta
-
-
 def _lead_notes(db: Session, clip: ClipQueue) -> str:
     if clip.lead_id is None:
         return ""
@@ -262,64 +344,127 @@ def _lead_notes(db: Session, clip: ClipQueue) -> str:
 
 # -------------------------------------------------------------- upload core --
 
-def _perform_upload(clip: ClipQueue, db: Session) -> dict:
-    channel = _get_channel(db, clip.channel_id)
-    token_path = settings.CREDENTIALS_DIR / f"token_{channel.slug}.json"
-    if not channel.is_authenticated or not token_path.exists():
-        raise RuntimeError("Connect this channel's YouTube account before uploading.")
-    if not clip.local_file_path or not Path(clip.local_file_path).is_file():
-        raise RuntimeError("No local edited MP4 is attached to this queue item.")
-
-    quota = get_quota_row(db)
-    if quota.uploads_used >= settings.DAILY_UPLOAD_QUOTA:
-        raise RuntimeError("Daily local upload cap reached (uploads X/100).")
-
-    clip.status = "uploading"
-    db.commit()
-
-    tags: list[str] = []
+def _prepare_upload_payload(clip_id: int) -> dict:
+    """Validate prerequisites and mark clip uploading in a short DB transaction (no network I/O)."""
+    db = SessionLocal()
     try:
-        loaded = json.loads(clip.tags_json or "[]")
-        if isinstance(loaded, list):
-            tags = [str(tag) for tag in loaded]
-    except (ValueError, TypeError):
-        tags = []
+        clip = _get_clip(db, clip_id)
+        channel = _get_channel(db, clip.channel_id)
+        token_path = get_token_path(channel.slug)
+        if not channel.is_authenticated or not token_path.exists():
+            raise RuntimeError("Connect this channel's YouTube account before uploading.")
+        if not clip.local_file_path:
+            raise RuntimeError("No local edited MP4 is attached to this queue item.")
+        confined_video = _assert_confined_media_path(
+            clip.local_file_path, allowed_suffixes={".mp4"}
+        )
+        if not confined_video.is_file():
+            raise RuntimeError("Attached MP4 file is missing on disk.")
 
-    thumbnail = clip.thumbnail_path if clip.thumbnail_path and Path(clip.thumbnail_path).is_file() else None
-    result = youtube_uploader.upload_short(
-        slug=channel.slug,
-        file_path=clip.local_file_path,
-        title=clip.title or "Untitled Short",
-        description=clip.description or "#Shorts",
-        tags=tags,
-        category_id=clip.category_id or "22",
-        privacy_status=clip.privacy_status or "public",
-        publish_at_iso=clip.scheduled_publish_at,
-        thumbnail_path=thumbnail,
-    )
+        thumbnail: str | None = None
+        if clip.thumbnail_path:
+            confined_thumb = _assert_confined_media_path(
+                clip.thumbnail_path, allowed_suffixes={".jpg", ".jpeg", ".png", ".webp"}
+            )
+            if confined_thumb.is_file():
+                thumbnail = str(confined_thumb)
 
-    record_quota_usage(db, uploads=1, general=1)  # videos.insert
-    if result.get("thumbnail_applied"):
-        record_quota_usage(db, general=50)  # thumbnails.set
+        quota = get_quota_row(db)
+        if quota.uploads_used >= settings.DAILY_UPLOAD_QUOTA:
+            raise RuntimeError("Daily local upload cap reached (uploads X/100).")
 
-    clip.youtube_video_id = result["youtube_video_id"]
-    clip.status = "published"
-    clip.published_at = datetime.now(UTC)
-    clip.error_log = None
+        tags: list[str] = []
+        try:
+            loaded = json.loads(clip.tags_json or "[]")
+            if isinstance(loaded, list):
+                tags = [str(tag) for tag in loaded]
+        except (ValueError, TypeError):
+            tags = []
 
-    # Move finished edits out of the ready folder into the archive.
-    source = Path(clip.local_file_path)
+        clip.status = "uploading"
+        clip.error_log = None
+        db.commit()
+
+        return {
+            "clip_id": clip.id,
+            "slug": channel.slug,
+            "file_path": str(confined_video),
+            "title": clip.title or "Untitled Short",
+            "description": clip.description or "#Shorts",
+            "tags": tags,
+            "category_id": clip.category_id or "22",
+            "privacy_status": clip.privacy_status or "public",
+            "publish_at_iso": clip.scheduled_publish_at,
+            "thumbnail_path": thumbnail,
+        }
+    finally:
+        db.close()
+
+
+def _finalize_upload_success(clip_id: int, result: dict) -> ClipOut:
+    """Commit upload result, quota usage, and archive move in a short DB transaction."""
+    db = SessionLocal()
     try:
-        destination = settings.STORAGE_ARCHIVE_DIR / source.name
-        if destination.exists():
-            destination = settings.STORAGE_ARCHIVE_DIR / f"{uuid.uuid4().hex[:6]}_{source.name}"
-        shutil.move(str(source), str(destination))
-        clip.local_file_path = str(destination)
-    except Exception:
-        pass
+        clip = _get_clip(db, clip_id)
+        record_quota_usage(db, uploads=1, general=1)  # videos.insert
+        if result.get("thumbnail_applied"):
+            record_quota_usage(db, general=50)  # thumbnails.set
 
-    db.commit()
-    return result
+        clip.youtube_video_id = result["youtube_video_id"]
+        clip.status = "published"
+        clip.published_at = datetime.now(UTC)
+        clip.error_log = None
+
+        if clip.local_file_path:
+            source = Path(clip.local_file_path)
+            try:
+                destination = _archive_dir() / source.name
+                if destination.exists():
+                    destination = _archive_dir() / f"{uuid.uuid4().hex[:6]}_{source.name}"
+                shutil.move(str(source), str(destination))
+                clip.local_file_path = str(destination)
+            except Exception:
+                pass
+
+        db.commit()
+        db.refresh(clip)
+        return ClipOut.model_validate(clip)
+    finally:
+        db.close()
+
+
+def _finalize_upload_failure(clip_id: int, error_message: str) -> None:
+    db = SessionLocal()
+    try:
+        clip = db.get(ClipQueue, clip_id)
+        if clip is not None:
+            clip.status = "failed"
+            clip.error_log = error_message[:2000]
+            db.commit()
+    finally:
+        db.close()
+
+
+def _perform_upload_sync(clip_id: int) -> tuple[dict, ClipOut]:
+    """Run full upload lifecycle without holding any DB session open during network transfer."""
+    job = _prepare_upload_payload(clip_id)
+    try:
+        result = youtube_uploader.upload_short(
+            slug=job["slug"],
+            file_path=job["file_path"],
+            title=job["title"],
+            description=job["description"],
+            tags=job["tags"],
+            category_id=job["category_id"],
+            privacy_status=job["privacy_status"],
+            publish_at_iso=job["publish_at_iso"],
+            thumbnail_path=job["thumbnail_path"],
+        )
+    except Exception as exc:
+        _finalize_upload_failure(clip_id, str(exc))
+        raise
+    clip_out = _finalize_upload_success(clip_id, result)
+    return result, clip_out
 
 
 def publish_due_scheduled_clips() -> dict:
@@ -327,9 +472,8 @@ def publish_due_scheduled_clips() -> dict:
     if not settings.AUTO_PUBLISH_ENABLED:
         return {"enabled": False, "published": 0, "errors": []}
 
+    due_ids: list[int] = []
     db = SessionLocal()
-    published = 0
-    errors: list[str] = []
     try:
         now = datetime.now(UTC)
         clips = db.scalars(
@@ -341,13 +485,18 @@ def publish_due_scheduled_clips() -> dict:
         for clip in clips:
             due = _parse_rfc3339(clip.scheduled_publish_at)
             if due is not None and due <= now:
-                try:
-                    _perform_upload(clip, db)
-                    published += 1
-                except Exception as exc:
-                    errors.append(f"clip {clip.id}: {exc}")
+                due_ids.append(clip.id)
     finally:
         db.close()
+
+    published = 0
+    errors: list[str] = []
+    for cid in due_ids:
+        try:
+            _perform_upload_sync(cid)
+            published += 1
+        except Exception as exc:
+            errors.append(f"clip {cid}: {exc}")
     return {"enabled": True, "published": published, "errors": errors}
 
 
@@ -371,11 +520,12 @@ def list_local_files(db: Session = Depends(get_db)):
         ).all()
     }
     results: list[LocalFileOut] = []
-    for path in sorted(_ready_dir().glob("*.mp4")):
+    ready = _ready_dir()
+    for path in sorted(ready.glob("*.mp4")):
         if str(path.resolve()).casefold() in attached:
             continue
         stat = path.stat()
-        sheet = _ready_dir() / f"{path.stem}_contact_sheet.jpg"
+        sheet = ready / f"{path.stem}_contact_sheet.jpg"
         results.append(
             LocalFileOut(
                 file_name=path.name,
@@ -401,18 +551,45 @@ async def upload_local_file(
     channel_id: int = Form(...),
     lead_id: int | None = Form(None),
     file: UploadFile = File(...),
-    db: Session = Depends(get_db),
 ):
     name = Path(file.filename or "edit.mp4").name
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     if not safe_name.lower().endswith(".mp4"):
         raise HTTPException(status_code=400, detail="Only .mp4 edits can be attached.")
-    destination = _ready_dir() / f"{uuid.uuid4().hex[:8]}_{safe_name}"
-    with destination.open("wb") as handle:
-        while chunk := await file.read(1024 * 1024):
-            handle.write(chunk)
-    await file.close()
-    return _create_clip_from_path(db, channel_id, destination, lead_id)
+
+    destination = (_ready_dir() / f"{uuid.uuid4().hex[:8]}_{safe_name}").resolve()
+    if not destination.is_relative_to(_ready_dir()):
+        raise HTTPException(status_code=400, detail="Invalid upload destination.")
+
+    total_written = 0
+    try:
+        with destination.open("wb") as handle:
+            while chunk := await file.read(1024 * 1024):
+                total_written += len(chunk)
+                if total_written > settings.MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Upload exceeds {settings.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.",
+                    )
+                await asyncio.to_thread(handle.write, chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+
+    def _create_record() -> ClipOut:
+        db = SessionLocal()
+        try:
+            clip = _create_clip_from_path(db, channel_id, destination, lead_id)
+            return ClipOut.model_validate(clip)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(_create_record)
 
 
 @router.patch("/clips/{clip_id}", response_model=ClipOut)
@@ -421,6 +598,11 @@ def update_clip(clip_id: int, payload: ClipUpdate, db: Session = Depends(get_db)
     data = payload.model_dump(exclude_unset=True)
     if "tags" in data:
         clip.tags_json = json.dumps(data.pop("tags") or [], ensure_ascii=False)
+    if "thumbnail_path" in data and data["thumbnail_path"]:
+        confined = _assert_confined_media_path(
+            data["thumbnail_path"], allowed_suffixes={".jpg", ".jpeg", ".png", ".webp"}
+        )
+        data["thumbnail_path"] = str(confined)
     for key, value in data.items():
         setattr(clip, key, value)
     db.commit()
@@ -437,12 +619,18 @@ def delete_clip(clip_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/clips/{clip_id}/probe", response_model=MediaProbeOut)
-def probe_clip(clip_id: int, db: Session = Depends(get_db)):
-    clip = _get_clip(db, clip_id)
-    if not clip.local_file_path:
-        raise HTTPException(status_code=400, detail="No local file attached to probe.")
+async def probe_clip(clip_id: int):
+    db = SessionLocal()
     try:
-        meta = inspect_media(clip.local_file_path)
+        clip = _get_clip(db, clip_id)
+        if not clip.local_file_path:
+            raise HTTPException(status_code=400, detail="No local file attached to probe.")
+        confined = _assert_confined_media_path(clip.local_file_path, allowed_suffixes={".mp4"})
+    finally:
+        db.close()
+
+    try:
+        meta = await asyncio.to_thread(inspect_media, str(confined))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return MediaProbeOut(
@@ -455,14 +643,44 @@ def probe_clip(clip_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/clips/{clip_id}/gemini-packet", response_model=GeminiPacketOut)
-def gemini_packet(clip_id: int, db: Session = Depends(get_db)):
-    clip = _get_clip(db, clip_id)
-    channel = _get_channel(db, clip.channel_id)
+async def gemini_packet(clip_id: int):
+    db = SessionLocal()
+    try:
+        clip = _get_clip(db, clip_id)
+        channel = _get_channel(db, clip.channel_id)
+        channel_name = channel.name
+        channel_slug = channel.slug
+        rulebook = channel.gemini_rulebook
+        notes = _lead_notes(db, clip)
+        clip_title = clip.title
+        clip_description = clip.description or ""
+        local_path = clip.local_file_path
+        memory_ctx = get_active_memory_for_gemini(db, channel.id)
+    finally:
+        db.close()
+
+    clip_meta: dict = {"title": clip_title}
+    if local_path:
+        try:
+            confined = _assert_confined_media_path(local_path, allowed_suffixes={".mp4"})
+            if confined.is_file():
+                clip_meta.update(await asyncio.to_thread(inspect_media, str(confined)))
+        except Exception:
+            pass
+
+    fact_warnings = detect_unbacked_claim_warnings(
+        channel_slug,
+        [clip_title, clip_description, notes],
+    )
+
     packet = build_gemini_check_packet(
-        channel_name=channel.name,
-        rulebook=channel.gemini_rulebook,
-        lead_notes=_lead_notes(db, clip),
-        clip_meta=_clip_metadata(db, clip),
+        channel_name=channel_name,
+        rulebook=rulebook,
+        lead_notes=notes,
+        clip_meta=clip_meta,
+        approved_lessons=memory_ctx["approved_lessons"],
+        top_hook_shapes=memory_ctx["top_hook_shapes"],
+        unbacked_claim_warnings=fact_warnings,
     )
     return GeminiPacketOut(packet=packet)
 
@@ -498,21 +716,21 @@ def schedule_clip(clip_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/clips/{clip_id}/upload", response_model=UploadOut)
-def upload_clip(clip_id: int, db: Session = Depends(get_db)):
-    clip = _get_clip(db, clip_id)
+async def upload_clip(clip_id: int):
     try:
-        result = _perform_upload(clip, db)
+        result, clip_out = await asyncio.to_thread(_perform_upload_sync, clip_id)
+    except HTTPException:
+        raise
+    except TokenExpiredError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except Exception as exc:
-        clip.status = "failed"
-        clip.error_log = str(exc)
-        db.commit()
         lowered = str(exc).lower()
         code = 429 if "cap" in lowered or "quota" in lowered else 502
         raise HTTPException(status_code=code, detail=str(exc)) from exc
-    db.refresh(clip)
+
     return UploadOut(
         youtube_video_id=result["youtube_video_id"],
         thumbnail_applied=bool(result.get("thumbnail_applied")),
         probe=result.get("probe", {}),
-        clip=clip,
+        clip=clip_out,
     )

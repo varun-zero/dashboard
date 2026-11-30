@@ -1,106 +1,228 @@
 "use client";
 
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { Badge as AstryxBadge, type BadgeVariant } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Card } from "@astryxdesign/core/Card";
+import { Center } from "@astryxdesign/core/Center";
+import { Divider } from "@astryxdesign/core/Divider";
+import { EmptyState as AstryxEmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
+import { Spinner } from "@astryxdesign/core/Spinner";
+import { Text } from "@astryxdesign/core/Text";
+import { VStack } from "@astryxdesign/core/VStack";
 
-export function Panel({ children, className = "" }: { children: ReactNode; className?: string }) {
+export function Panel({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <section className={`rounded-card border border-hairline bg-surface shadow-card ${className}`}>
+    <Card padding={0} elevation="none" className={`overflow-hidden border border-hairline ${className}`}>
       {children}
-    </section>
+    </Card>
   );
 }
 
-export function PanelHeader({ title, right }: { title: string; right?: ReactNode }) {
+export function PanelHeader({
+  title,
+  subtitle,
+  right,
+}: {
+  title: string;
+  subtitle?: string;
+  right?: ReactNode;
+}) {
   return (
-    <div className="flex h-12 items-center justify-between gap-3 border-b border-hairline px-5">
-      <h2 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">{title}</h2>
-      {right}
+    <div>
+      <HStack
+        justify="between"
+        align="center"
+        wrap="wrap"
+        gap={3}
+        paddingInline={5}
+        paddingBlock={3}
+      >
+        <VStack gap={0}>
+          <Heading level={4}>{title}</Heading>
+          {subtitle && (
+            <Text type="supporting" color="secondary">
+              {subtitle}
+            </Text>
+          )}
+        </VStack>
+        {right}
+      </HStack>
+      <Divider />
     </div>
   );
 }
 
-export function PageHeader({ title, right }: { title: string; right?: ReactNode }) {
+export function PageHeader({
+  title,
+  subtitle,
+  right,
+}: {
+  title: string;
+  subtitle?: string;
+  right?: ReactNode;
+}) {
   return (
-    <header className="mb-6 flex h-9 items-center justify-between gap-4">
-      <h1 className="text-[28px] font-semibold leading-none tracking-[-0.025em] text-ink">{title}</h1>
+    <HStack
+      as="header"
+      justify="between"
+      align="center"
+      wrap="wrap"
+      gap={4}
+      className="mb-6"
+    >
+      <VStack gap={1}>
+        <Heading level={1}>{title}</Heading>
+        {subtitle && (
+          <Text type="supporting" color="secondary">
+            {subtitle}
+          </Text>
+        )}
+      </VStack>
       {right}
-    </header>
+    </HStack>
   );
 }
 
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "danger" | "ghost";
-  size?: "sm" | "md";
+export type Tone = "neutral" | "ok" | "warn" | "danger" | "signal";
+
+const TONE_TO_ASTRYX_BADGE: Record<Tone, BadgeVariant> = {
+  neutral: "neutral",
+  ok: "success",
+  warn: "warning",
+  danger: "error",
+  signal: "orange",
 };
 
-export function Button({ variant = "secondary", size = "md", className = "", ...props }: ButtonProps) {
-  const variants: Record<string, string> = {
-    primary: "bg-signal text-white hover:bg-signal-hover font-medium border border-signal",
-    secondary: "bg-surface border border-hairline text-ink hover:bg-hover font-medium",
-    danger: "bg-transparent border border-transparent text-danger hover:bg-danger-bg font-medium",
-    ghost: "bg-transparent border border-transparent text-secondary hover:bg-hover hover:text-ink",
-  };
-  const sizes: Record<string, string> = {
-    sm: "h-7 px-2.5 text-[11px]",
-    md: "h-9 px-3.5 text-[12px]",
-  };
+export function Badge({
+  tone = "neutral",
+  icon,
+  children,
+}: {
+  tone?: Tone;
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
+  return <AstryxBadge variant={TONE_TO_ASTRYX_BADGE[tone]} icon={icon} label={children} />;
+}
+
+export function Stat({
+  label,
+  value,
+  suffix,
+}: {
+  label: string;
+  value: string | number;
+  suffix?: string;
+}) {
   return (
-    <button
-      {...props}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[8px] transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${variants[variant]} ${sizes[size]} ${className}`}
-    />
+    <Card padding={4} elevation="none" className="border border-hairline">
+      <VStack gap={2}>
+        <Text type="supporting" color="secondary">
+          {label}
+        </Text>
+        <HStack align="end" gap={1}>
+          <Text size="2xl" weight="semibold" hasTabularNumbers>
+            {value}
+          </Text>
+          {suffix && (
+            <Text type="supporting" color="secondary">
+              {suffix}
+            </Text>
+          )}
+        </HStack>
+      </VStack>
+    </Card>
   );
 }
 
-export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "ok" | "warn" | "danger" | "signal"; children: ReactNode }) {
-  const tones: Record<string, string> = {
-    neutral: "border-hairline bg-subtle text-secondary",
-    ok: "border-ok-border bg-ok-bg text-ok",
-    warn: "border-warn-border bg-warn-bg text-warn",
-    danger: "border-danger-border bg-danger-bg text-danger",
-    signal: "border-signal-border bg-signal-soft text-signal",
-  };
+export function EmptyState({
+  title,
+  description,
+  actions,
+  children,
+}: {
+  title?: string;
+  description?: string;
+  actions?: ReactNode;
+  children?: ReactNode;
+}) {
+  const resolvedTitle = title ?? (typeof children === "string" ? children : "Nothing here yet");
+  const resolvedDescription =
+    description ?? (typeof children === "string" ? undefined : undefined);
   return (
-    <span className={`inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-[10px] uppercase tracking-[0.06em] ${tones[tone]}`}>
-      {children}
-    </span>
-  );
-}
-
-export function Stat({ label, value, suffix }: { label: string; value: string | number; suffix?: string }) {
-  return (
-    <div className="rounded-card border border-hairline bg-surface px-4 py-3.5 shadow-card">
-      <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">{label}</div>
-      <div className="mt-2 font-mono text-[26px] font-semibold leading-none tracking-[-0.02em] text-ink">
-        {value}
-        {suffix && <span className="ml-1 text-[11px] font-normal text-quiet">{suffix}</span>}
-      </div>
+    <div className="px-6 py-10">
+      <AstryxEmptyState
+        isCompact
+        title={resolvedTitle}
+        description={resolvedDescription}
+        actions={actions}
+      />
     </div>
   );
 }
 
-export function EmptyState({ children }: { children: ReactNode }) {
+export function LoadingState({ label = "Loading..." }: { label?: string }) {
   return (
-    <div className="flex min-h-[160px] items-center justify-center px-6 py-12 text-center text-[13px] text-quiet">
-      {children}
-    </div>
+    <Center minHeight={160} padding={6}>
+      <HStack gap={2} align="center">
+        <Spinner size="sm" label={label} />
+        <Text type="supporting" color="secondary">
+          {label}
+        </Text>
+      </HStack>
+    </Center>
   );
 }
 
-export function LoadingState({ label = "Loading" }: { label?: string }) {
-  return (
-    <div className="flex min-h-[160px] items-center justify-center font-mono text-[11px] uppercase tracking-[0.06em] text-quiet">
-      {label}
-    </div>
-  );
-}
-
-export function ErrorBanner({ message, onDismiss }: { message: string | null; onDismiss?: () => void }) {
+export function ErrorBanner({
+  message,
+  onDismiss,
+}: {
+  message: string | null;
+  onDismiss?: () => void;
+}) {
   if (!message) return null;
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded-[8px] border border-danger-border bg-danger-bg px-3 py-2 font-mono text-[11px] text-danger">
-      <span>{message}</span>
-      {onDismiss && <button onClick={onDismiss} className="text-danger/70 hover:text-danger">[x]</button>}
+    <div className="mb-4">
+      <Banner
+        status="error"
+        title={message}
+        isDismissable={Boolean(onDismiss)}
+        onDismiss={onDismiss}
+        role="alert"
+      />
+    </div>
+  );
+}
+
+export function NoticeBanner({
+  message,
+  description,
+  onDismiss,
+}: {
+  message: string | null;
+  description?: string;
+  onDismiss?: () => void;
+}) {
+  if (!message) return null;
+  return (
+    <div className="mb-4">
+      <Banner
+        status="success"
+        title={message}
+        description={description}
+        isDismissable={Boolean(onDismiss)}
+        onDismiss={onDismiss}
+      />
     </div>
   );
 }
@@ -108,25 +230,43 @@ export function ErrorBanner({ message, onDismiss }: { message: string | null; on
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.06em] text-secondary">{label}</span>
+      <Text type="supporting" weight="medium" color="secondary" as="span" className="mb-1.5 block">
+        {label}
+      </Text>
       {children}
     </label>
   );
 }
 
-const controlClass =
-  "h-9 w-full rounded-[8px] border border-hairline bg-surface px-2.5 font-mono text-[12px] text-ink outline-none transition-colors placeholder:text-quiet focus:border-strong";
+const baseControlClass =
+  "h-9 rounded-element border border-hairline bg-surface px-3 text-[13px] text-ink outline-none transition-colors placeholder:text-secondary/70 focus-visible:border-strong focus-visible:ring-2 focus-visible:ring-accent/25";
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`${controlClass} ${props.className || ""}`} />;
+export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      {...props}
+      className={`w-full ${baseControlClass} ${className}`}
+    />
+  );
 }
 
-export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...props} className={`${controlClass} h-auto resize-y py-2 ${props.className || ""}`} />;
+export function Textarea({ className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return (
+    <textarea
+      {...props}
+      className={`w-full ${baseControlClass} h-auto resize-y py-2 ${className}`}
+    />
+  );
 }
 
-export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={`${controlClass} ${props.className || ""}`} />;
+export function Select({ className = "", ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  const hasWidth = /\bw-/.test(className);
+  return (
+    <select
+      {...props}
+      className={`${hasWidth ? "" : "w-full"} ${baseControlClass} ${className}`}
+    />
+  );
 }
 
 export function Num({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -138,12 +278,21 @@ export function formatNumber(value: number): string {
 }
 
 export function formatMoney(value: number): string {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 2,
+  }).format(value);
 }
 
 export function formatTime(iso: string | null): string {
   if (!iso) return "--";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }

@@ -18,6 +18,13 @@ from app.services.youtube_stats import TIER_1_COUNTRIES
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 
+_COUNTRY_ALIASES = {"UK": "GB"}
+
+
+def _canonical_country(code: str) -> str:
+    upper = (code or "").strip().upper()
+    return _COUNTRY_ALIASES.get(upper, upper)
+
 
 def _get_campaign(db: Session, campaign_id: int) -> Campaign:
     campaign = db.get(Campaign, campaign_id)
@@ -39,7 +46,7 @@ def _estimate(campaign: Campaign) -> float:
 
 
 def _parse_geos(raw: str) -> set[str]:
-    return {part.strip().upper() for part in (raw or "").split(",") if part.strip()}
+    return {_canonical_country(part) for part in (raw or "").split(",") if part.strip()}
 
 
 @router.get("", response_model=list[CampaignOut])
@@ -98,12 +105,13 @@ def track_views(campaign_id: int, payload: TrackViewsIn, db: Session = Depends(g
 @router.get("/{campaign_id}/geo-eligibility", response_model=GeoCheckOut)
 def geo_eligibility(campaign_id: int, country: str, db: Session = Depends(get_db)):
     campaign = _get_campaign(db, campaign_id)
-    code = country.strip().upper()
+    raw_code = country.strip().upper()
+    canonical = _canonical_country(raw_code)
     return GeoCheckOut(
-        country=code,
-        eligible=code in _parse_geos(campaign.eligible_geos),
+        country=raw_code,
+        eligible=canonical in _parse_geos(campaign.eligible_geos),
         eligible_geos=campaign.eligible_geos,
-        tier1=code in TIER_1_COUNTRIES,
+        tier1=canonical in TIER_1_COUNTRIES,
     )
 
 

@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
@@ -66,21 +66,47 @@ class CredentialStatusOut(BaseModel):
 
 # ---------------------------------------------------------------- research ---
 
+SourceMode = Literal["hashtag", "search", "channel_shorts", "url"]
+UploadWindow = Literal["24h", "7d", "30d", "90d", "custom", "any"]
+DurationBand = Literal["any_short", "sweet_spot", "ultra_short"]
+LeadSortBy = Literal["velocity", "outlier_ratio", "views", "newest"]
+
+
 class LeadOut(ORMBase):
     id: int
     channel_id: int
     platform: str
     source_url: str
+    video_id: str = ""
     source_title: str
     creator_name: str
     creator_subscribers: int
     views: int
+    views_per_day: float = 0.0
     outlier_ratio: float
     duration_sec: int
+    upload_date: str = ""
+    hashtags_json: str = "[]"
+    source_mode: str = "search"
+    thumbnail_url: str = ""
+    is_short: bool = True
+    width: int = 0
+    height: int = 0
     transcript_or_notes: str
     hook_breakdown: str
     status: str
     discovered_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def hashtags(self) -> list[str]:
+        try:
+            value = json.loads(self.hashtags_json or "[]")
+            if isinstance(value, list):
+                return [str(tag) for tag in value if str(tag).strip()]
+        except (ValueError, TypeError):
+            pass
+        return []
 
 
 class LeadUpdate(BaseModel):
@@ -92,9 +118,48 @@ class LeadUpdate(BaseModel):
 
 class ScanRequest(BaseModel):
     channel_id: int
+    source_mode: SourceMode = "search"
     query: str | None = None
-    max_results: int = Field(default=15, ge=1, le=50)
+    hashtags: list[str] = Field(default_factory=list)
+    handles: list[str] = Field(default_factory=list)
+    url: str | None = None
+    upload_window: UploadWindow = "30d"
+    max_age_days: int | None = Field(default=None, ge=1, le=3650)
+    min_views: int = Field(default=50000, ge=0)
     min_ratio: float = Field(default=2.0, ge=0.0)
+    duration_band: DurationBand = "sweet_spot"
+    sort_by: LeadSortBy = "velocity"
+    shorts_only: bool = True
+    exclude_terms: list[str] = Field(default_factory=list)
+    max_results: int = Field(default=20, ge=1, le=50)
+
+
+class ScanJobOut(BaseModel):
+    scan_id: str
+    channel_id: int
+    source_mode: SourceMode
+    label: str
+    status: Literal["queued", "running", "completed", "failed"]
+    stage: str
+    checked: int = 0
+    total_candidates: int = 0
+    matched: int = 0
+    created: int = 0
+    skipped: int = 0
+    rejected_breakdown: dict[str, int] = Field(default_factory=dict)
+    message: str = ""
+    error: str | None = None
+    started_at: str
+    finished_at: str | None = None
+
+
+class BulkDismissRequest(BaseModel):
+    channel_id: int | None = None
+    status: str | None = Field(default=None, pattern=r"^(new|saved|promoted|dismissed)$")
+    older_than_days: int | None = Field(default=None, ge=1, le=3650)
+    non_shorts_only: bool = False
+    max_views: int | None = Field(default=None, ge=0)
+    lead_ids: list[int] | None = None
 
 
 class InspectRequest(BaseModel):
@@ -107,6 +172,8 @@ class ActionOut(BaseModel):
     message: str
     id: int | None = None
     count: int | None = None
+    scan_id: str | None = None
+    rejected: dict[str, int] | None = None
 
 
 # ------------------------------------------------------------------ queue ---
@@ -129,6 +196,16 @@ class ClipOut(ORMBase):
     status: str
     youtube_video_id: str | None
     error_log: str | None
+    postmortem_status: str = "pending"
+    times_normal: float = 0.0
+    hook_shape: str = ""
+    engine_used: str = ""
+    parent_clip_id: int | None = None
+    clip_views: int = 0
+    clip_apv_pct: float = 0.0
+    clip_shares: int = 0
+    clip_likes: int = 0
+    clip_duration_sec: float = 0.0
     created_at: datetime
     published_at: datetime | None
 
@@ -163,6 +240,14 @@ class ClipUpdate(BaseModel):
     gemini_notes: str | None = None
     status: str | None = None
     thumbnail_path: str | None = None
+    hook_shape: str | None = Field(default=None, max_length=160)
+    engine_used: str | None = Field(default=None, max_length=24)
+    parent_clip_id: int | None = None
+    clip_views: int | None = Field(default=None, ge=0)
+    clip_apv_pct: float | None = Field(default=None, ge=0.0, le=500.0)
+    clip_shares: int | None = Field(default=None, ge=0)
+    clip_likes: int | None = Field(default=None, ge=0)
+    clip_duration_sec: float | None = Field(default=None, ge=0.0)
 
 
 class AttachRequest(BaseModel):
@@ -338,3 +423,209 @@ class SyncOut(BaseModel):
     synced_rows: int
     tier1_geo_share_pct: float
     latest_metric: MetricOut | None = None
+
+
+# ----------------------------------------------------------- channel memory --
+
+HookFormatType = Literal["talking_head", "debate", "explainer", "list", "story", "demo"]
+ContentMapStatus = Literal["worked_for_others", "in_progress", "made_by_you", "skip"]
+RecommendedEngine = Literal["remotion", "hyperframes"]
+LessonConfidence = Literal["hunch", "validated"]
+LessonStatus = Literal["pending_approval", "approved", "rejected"]
+PostmortemStatus = Literal["pending", "hit", "flop", "neutral"]
+
+
+class HookBankCreate(BaseModel):
+    channel_id: int
+    lead_id: int | None = None
+    clip_id: int | None = None
+    source_url: str = Field(default="", max_length=500)
+    first_spoken_line: str = Field(default="")
+    on_screen_hook: str = Field(default="", max_length=200)
+    hook_shape: str = Field(default="", max_length=160)
+    format_type: HookFormatType = "talking_head"
+    duration_sec: float = Field(default=0.0, ge=0.0)
+    views: int = Field(default=0, ge=0)
+    outlier_ratio: float = Field(default=0.0, ge=0.0)
+    is_own_hit: bool = False
+
+
+class HookBankOut(ORMBase):
+    id: int
+    channel_id: int
+    lead_id: int | None
+    clip_id: int | None
+    source_url: str
+    first_spoken_line: str
+    on_screen_hook: str
+    hook_shape: str
+    format_type: str
+    duration_sec: float
+    views: int
+    outlier_ratio: float
+    is_own_hit: bool
+    created_at: datetime
+
+
+class HookShapePatternOut(BaseModel):
+    hook_shape: str
+    count: int
+    own_hits: int = 0
+    avg_outlier_ratio: float = 0.0
+    example_first_spoken_line: str = ""
+    example_on_screen_hook: str = ""
+
+
+class ContentMapCreate(BaseModel):
+    channel_id: int
+    theme: str = Field(default="General", min_length=1, max_length=80)
+    topic: str = Field(min_length=1, max_length=200)
+    status: ContentMapStatus = "worked_for_others"
+    outlier_count: int = Field(default=1, ge=1)
+    best_hook_shape: str = Field(default="", max_length=160)
+    recommended_engine: RecommendedEngine = "remotion"
+    last_clip_id: int | None = None
+    notes: str = ""
+
+
+class ContentMapUpdate(BaseModel):
+    theme: str | None = Field(default=None, min_length=1, max_length=80)
+    topic: str | None = Field(default=None, min_length=1, max_length=200)
+    status: ContentMapStatus | None = None
+    outlier_count: int | None = Field(default=None, ge=0)
+    best_hook_shape: str | None = Field(default=None, max_length=160)
+    recommended_engine: RecommendedEngine | None = None
+    last_clip_id: int | None = None
+    notes: str | None = None
+
+
+class ContentMapOut(ORMBase):
+    id: int
+    channel_id: int
+    theme: str
+    topic: str
+    status: str
+    outlier_count: int
+    best_hook_shape: str
+    recommended_engine: str
+    last_clip_id: int | None
+    notes: str
+    updated_at: datetime
+
+
+class ContentMapThemeGroupOut(BaseModel):
+    theme: str
+    topics: list[ContentMapOut]
+
+
+class ChannelLessonCreate(BaseModel):
+    channel_id: int
+    lesson_text: str = Field(min_length=6)
+    evidence_clip_ids: list[int] = Field(default_factory=list)
+
+
+class ChannelLessonOut(ORMBase):
+    id: int
+    channel_id: int
+    lesson_text: str
+    evidence_clip_ids_json: str = "[]"
+    evidence_count: int
+    confidence: str
+    status: str
+    created_at: datetime
+    approved_at: datetime | None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def evidence_clip_ids(self) -> list[int]:
+        try:
+            loaded = json.loads(self.evidence_clip_ids_json or "[]")
+            if isinstance(loaded, list):
+                return [int(x) for x in loaded]
+        except (ValueError, TypeError):
+            pass
+        return []
+
+
+class MemorySummaryOut(BaseModel):
+    channel: ChannelOut
+    top_hook_shapes: list[HookShapePatternOut]
+    hook_bank: list[HookBankOut]
+    hook_bank_total: int
+    content_map_by_theme: list[ContentMapThemeGroupOut]
+    content_map_status_counts: dict[str, int]
+    lessons_pending: list[ChannelLessonOut]
+    lessons_approved: list[ChannelLessonOut]
+    lessons_rejected_count: int = 0
+
+
+# ----------------------------------------------------------- day-3 postmortem --
+
+class PostmortemBaselineOut(BaseModel):
+    sample_size: int
+    building_baseline: bool
+    median_views: float
+    median_apv_pct: float
+    median_shares_per_1k: float
+    median_likes_per_1k: float
+
+
+class PostmortemClipResultOut(BaseModel):
+    clip_id: int
+    title: str
+    youtube_video_id: str | None = None
+    published_at: datetime | None = None
+    age_hours: float = 0.0
+    views: int = 0
+    apv_pct: float = 0.0
+    shares: int = 0
+    likes: int = 0
+    duration_sec: float = 0.0
+    hook_shape: str = ""
+    engine_used: str = ""
+    postmortem_status: PostmortemStatus
+    times_normal: float = 0.0
+    shares_vs_normal: float = 0.0
+    note: str = ""
+    auto_logged_hook_id: int | None = None
+    remix_prompt: str | None = None
+    lesson_draft_packet: str | None = None
+    suggested_lesson_text: str | None = None
+
+
+class PostmortemRunIn(BaseModel):
+    force_clip_id: int | None = None
+
+
+class PostmortemRunOut(BaseModel):
+    channel_id: int
+    channel_name: str
+    baseline: PostmortemBaselineOut
+    evaluated_count: int
+    hits_count: int
+    flops_count: int
+    neutrals_count: int
+    results: list[PostmortemClipResultOut]
+
+
+class PostmortemOverviewOut(BaseModel):
+    channel_id: int
+    channel_name: str
+    channel_slug: str
+    baseline: PostmortemBaselineOut
+    ready_for_review: list[PostmortemClipResultOut]
+    recent_evaluated: list[PostmortemClipResultOut]
+
+
+class ChannelActivityPointOut(BaseModel):
+    date: str  # YYYY-MM-DD
+    views: int = 0
+    published_count: int = 0
+
+
+class ChannelActivityOut(BaseModel):
+    channel_id: int
+    days: int
+    total_views: int = 0
+    total_published: int = 0
+    points: list[ChannelActivityPointOut]
