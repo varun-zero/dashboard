@@ -1,6 +1,0 @@
-{
-  "name": "Signoff — Switch Compliance Room",
-  "description": "One engine. Three verticals. One human sign-off. A Switch-native compliance room and deterministic checker across Discord, Slack, Microsoft Teams, and Telegram.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

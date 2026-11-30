@@ -1,0 +1,5 @@
+# Shared pre-processing + QC dependencies (install into the backend venv or a dedicated editor venv)
+pydantic>=2.7,<3.0
+pillow>=10.3,<12.0
+opencv-python-headless>=4.9,<5.0
+faster-whisper>=1.0,<2.0

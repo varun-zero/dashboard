@@ -1,11 +1,47 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
+# Python
 __pycache__/
-*.pyc
-out/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Secrets and local database
+credentials/*.json
+credentials/.oauth_state.json
+!credentials/.gitkeep
+*.db
+*.db-wal
+*.db-shm
+backend/.env
+.env
+.env.local
+.env.*.local
+
+# Local media
+storage/raw_leads/*
+!storage/raw_leads/.gitkeep
+storage/ready_edits/*.mp4
+storage/ready_edits/*.mov
+storage/ready_edits/*_contact_sheet.jpg
+!storage/ready_edits/.gitkeep
+storage/archive/*.mp4
+!storage/archive/.gitkeep
+
+# Editor intermediates and generated projects
+editor/work/*
+!editor/work/.gitkeep
+editor/hyperframes/node_modules/
+editor/hyperframes/builds/*
+!editor/hyperframes/builds/.gitkeep
+editor/remotion/node_modules/
+editor/specs/*.json
+!editor/specs/.gitkeep
+
+# Node / Next.js
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
+.DS_Store

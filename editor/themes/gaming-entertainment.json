@@ -1,0 +1,11 @@
+{
+  "name": "gaming-entertainment",
+  "label": "High-contrast kinetic crimson",
+  "font_family": "Impact, 'Arial Black', 'Segoe UI', sans-serif",
+  "background_color": "#08080A",
+  "text_color": "#FFFFFF",
+  "accent_color": "#F43F5E",
+  "hook_bg": "rgba(8, 8, 10, 0.92)",
+  "caption_bg": "rgba(0, 0, 0, 0.68)",
+  "safe_zone_color": "#F43F5E"
+}

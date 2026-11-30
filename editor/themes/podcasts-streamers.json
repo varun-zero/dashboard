@@ -1,0 +1,11 @@
+{
+  "name": "podcasts-streamers",
+  "label": "High-contrast charcoal/ivory editorial",
+  "font_family": "Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif",
+  "background_color": "#0F1115",
+  "text_color": "#FFF9F0",
+  "accent_color": "#F59E0B",
+  "hook_bg": "rgba(15, 17, 21, 0.94)",
+  "caption_bg": "rgba(15, 17, 21, 0.68)",
+  "safe_zone_color": "#F59E0B"
+}

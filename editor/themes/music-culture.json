@@ -1,0 +1,11 @@
+{
+  "name": "music-culture",
+  "label": "Warm ivory editorial",
+  "font_family": "Georgia, 'Times New Roman', serif",
+  "background_color": "#FFF9F0",
+  "text_color": "#2A2118",
+  "accent_color": "#B45309",
+  "hook_bg": "rgba(255, 249, 240, 0.94)",
+  "caption_bg": "rgba(42, 33, 24, 0.72)",
+  "safe_zone_color": "#B45309"
+}

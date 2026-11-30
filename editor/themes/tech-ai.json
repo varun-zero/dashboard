@@ -1,0 +1,11 @@
+{
+  "name": "tech-ai",
+  "label": "Tactical dark slate + amber",
+  "font_family": "'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace",
+  "background_color": "#0F1115",
+  "text_color": "#F8FAFC",
+  "accent_color": "#F59E0B",
+  "hook_bg": "rgba(15, 17, 21, 0.92)",
+  "caption_bg": "rgba(15, 17, 21, 0.62)",
+  "safe_zone_color": "#F59E0B"
+}

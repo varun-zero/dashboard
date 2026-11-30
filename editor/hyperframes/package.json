@@ -1,0 +1,16 @@
+{
+  "name": "ytcc-hyperframes-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HyperFrames authoring environment for YouTube Shorts EditSpec renders.",
+  "scripts": {
+    "lint": "hyperframes lint",
+    "check": "hyperframes check --json",
+    "doctor": "hyperframes doctor --json",
+    "catalog": "hyperframes catalog"
+  },
+  "dependencies": {
+    "gsap": "^3.12.5",
+    "hyperframes": "^0.9.106"
+  }
+}

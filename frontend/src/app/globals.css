@@ -1,0 +1,77 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Dark studio console — warm-neutral charcoal, signal vermilion accents */
+  --bg-canvas: #111318;
+  --bg-sidebar: #0d0f13;
+  --bg-surface: #181b21;
+  --bg-surface-subtle: #14171c;
+  --bg-surface-hover: #20242c;
+
+  --border-subtle: #2a2f39;
+  --border-strong: #3a414e;
+
+  --text-primary: #f2f1ee;
+  --text-secondary: #a8adb8;
+  --text-muted: #6f7684;
+
+  --accent-primary: #f05a28;
+  --accent-primary-hover: #d94a1c;
+  --accent-soft: #2e1a12;
+  --accent-border: #7a3a1f;
+
+  --status-ok-text: #34d399;
+  --status-ok-bg: #0f2e22;
+  --status-ok-border: #1e5a41;
+  --status-warn-text: #fbbf24;
+  --status-warn-bg: #2e2308;
+  --status-warn-border: #6b4e12;
+  --status-danger-text: #fb7185;
+  --status-danger-bg: #2e1418;
+  --status-danger-border: #6e2530;
+}
+
+html,
+body {
+  min-height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+body {
+  font-family: Inter, Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 2px solid var(--bg-canvas);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
