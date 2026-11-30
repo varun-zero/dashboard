@@ -89,6 +89,13 @@ app.mount(
 
 def _pulsecut_available() -> bool:
     """Non-blocking binary-existence check for the optional PulseCut engine."""
+    vendored = ROOT_DIR / "editor" / "pulsecut_bridge" / "bin"
+    if any(
+        (vendored / name).is_file()
+        for name in ("pulsecut-render.exe", "pulsecut-render", "pulsecut.exe", "pulsecut")
+    ):
+        return True
+
     configured = Path(settings.PULSECUT_ROOT)
     candidates = [
         configured,

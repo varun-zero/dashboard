@@ -19,6 +19,7 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parents[2]
 WORK_DIR = ROOT_DIR / "editor" / "work"
 AGENT_SHIM = ROOT_DIR / "editor" / "pulsecut_agent_rpc.py"
+VENDOR_BIN_DIR = ROOT_DIR / "editor" / "pulsecut_bridge" / "bin"
 
 DEFAULT_ROOT = "../pulsecut"
 
@@ -39,18 +40,24 @@ def resolve_pulsecut_root() -> Path | None:
 
 
 def resolve_binaries() -> dict[str, Path]:
+    names = {
+        "render": "pulsecut-render.exe" if os.name == "nt" else "pulsecut-render",
+        "app": "pulsecut.exe" if os.name == "nt" else "pulsecut",
+        "agent": "pulsecut-agent.exe" if os.name == "nt" else "pulsecut-agent",
+    }
+    binaries = {key: VENDOR_BIN_DIR / name for key, name in names.items()}
+    if binaries["render"].is_file() and binaries["app"].is_file():
+        return binaries
+
     root = resolve_pulsecut_root()
     if root is None:
         raise RuntimeError(
-            "PulseCut is not available. Set PULSECUT_ROOT or place the repo at ../pulsecut "
-            "and build it with: cargo build --release -p pulsecut-render -p pulsecut-agent -p pulsecut"
+            "PulseCut is not available. Vendored binaries are missing and no PULSECUT_ROOT "
+            "checkout was found. Place the repo at ../pulsecut and build with: "
+            "cargo build --release -p pulsecut-render -p pulsecut-agent -p pulsecut"
         )
     release = root / "target" / "release"
-    binaries = {
-        "render": release / ("pulsecut-render.exe" if os.name == "nt" else "pulsecut-render"),
-        "app": release / ("pulsecut.exe" if os.name == "nt" else "pulsecut"),
-        "agent": release / ("pulsecut-agent.exe" if os.name == "nt" else "pulsecut-agent"),
-    }
+    binaries = {key: release / name for key, name in names.items()}
     if not binaries["render"].is_file():
         raise RuntimeError(f"PulseCut renderer is not built: {binaries['render']}")
     if not binaries["app"].is_file():
