@@ -28,6 +28,8 @@ import { Token } from "@astryxdesign/core/Token";
 import { VStack } from "@astryxdesign/core/VStack";
 import { apiFetch } from "@/lib/api";
 import {
+  DEFAULT_EXCLUDE_INPUT,
+  WATCHLIST_PACKS,
   formatCompactNumber,
   formatRejectionSummary,
   formatRelativeAge,
@@ -66,9 +68,9 @@ import type {
 } from "@/types";
 
 const MODE_TABS: Array<{ id: SourceMode; label: string; icon: typeof Hash }> = [
+  { id: "channel_shorts", label: "Channel /shorts", icon: AtSign },
   { id: "hashtag", label: "Hashtags", icon: Hash },
   { id: "search", label: "Filtered Search", icon: Search },
-  { id: "channel_shorts", label: "Channel /shorts", icon: AtSign },
   { id: "url", label: "Manual URL", icon: Link2 },
 ];
 
@@ -93,8 +95,8 @@ export default function ResearchPage() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [channelId, setChannelId] = useState<number | null>(null);
 
-  // Discovery mode & inputs
-  const [mode, setMode] = useState<SourceMode>("hashtag");
+  // Discovery mode & inputs (Channel /shorts Watchlist is default high-signal mode)
+  const [mode, setMode] = useState<SourceMode>("channel_shorts");
   const [hashtagChips, setHashtagChips] = useState<string[]>([]);
   const [hashtagDraft, setHashtagDraft] = useState("");
   const [handleChips, setHandleChips] = useState<string[]>([]);
@@ -109,7 +111,8 @@ export default function ResearchPage() {
   const [durationBand, setDurationBand] = useState<DurationBand>("sweet_spot");
   const [scanSortBy, setScanSortBy] = useState<LeadSortBy>("velocity");
   const [shortsOnly, setShortsOnly] = useState(true);
-  const [excludeInput, setExcludeInput] = useState("");
+  const [englishOnly, setEnglishOnly] = useState(true);
+  const [excludeInput, setExcludeInput] = useState(DEFAULT_EXCLUDE_INPUT);
   const [maxResults, setMaxResults] = useState("15");
 
   // Table filters
@@ -206,7 +209,8 @@ export default function ResearchPage() {
         if (initialChannel) {
           const preset = getChannelPreset(initialChannel);
           setHashtagChips(preset.hashtags.slice(0, 2));
-          setHandleChips(preset.handles.slice(0, 1));
+          setHandleChips(preset.handles);
+          setExcludeInput(preset.defaultExcludeTerms.join(", "));
         }
         const initialLeads = await loadLeads({
           channel: initialId,
@@ -235,7 +239,8 @@ export default function ResearchPage() {
     const nextChannel = channels.find((item) => item.id === nextId) ?? null;
     const preset = getChannelPreset(nextChannel);
     setHashtagChips(preset.hashtags.slice(0, 2));
-    setHandleChips(preset.handles.slice(0, 1));
+    setHandleChips(preset.handles);
+    setExcludeInput(preset.defaultExcludeTerms.join(", "));
     setSelected(null);
     void refresh({ channel: nextId });
   };
@@ -340,6 +345,8 @@ export default function ResearchPage() {
       duration_band: durationBand,
       sort_by: scanSortBy,
       shorts_only: shortsOnly,
+      locale: "US",
+      english_only: englishOnly,
       exclude_terms: parseCommaTerms(excludeInput),
       max_results: Math.min(40, Math.max(1, Number(maxResults) || 15)),
     };
@@ -610,7 +617,7 @@ export default function ResearchPage() {
                       aria-label="Add hashtag target"
                       placeholder={
                         hashtagChips.length === 0
-                          ? "Type hashtag & press Enter (e.g. podcast, aitools)"
+                          ? "Type hashtag & press Enter (e.g. podcastclips, aitools)"
                           : "Add another hashtag..."
                       }
                       className="min-w-[180px] flex-1 bg-transparent py-1 font-mono text-[12px] text-ink outline-none placeholder:text-secondary/70"
@@ -674,16 +681,39 @@ export default function ResearchPage() {
               {mode === "channel_shorts" && (
                 <VStack gap={3}>
                   <HStack justify="between" align="center" wrap="wrap" gap={2}>
-                    <Text type="supporting" weight="medium" color="secondary">
-                      Competitor / Source Channel Handles
-                    </Text>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label="Load starter channels"
-                      icon={<Sparkles size={13} />}
-                      onClick={() => setHandleChips(channelPreset.handles)}
-                    />
+                    <VStack gap={0.5}>
+                      <Text type="supporting" weight="medium" color="secondary">
+                        Multi-Channel /shorts Watchlist ({handleChips.length} active)
+                      </Text>
+                      <Text type="supporting" color="secondary">
+                        Scans the last ~30 Shorts per handle, computes each channel&apos;s own median
+                        views, and surfaces ≥2× outliers across the pack.
+                      </Text>
+                    </VStack>
+                    <HStack gap={1.5} align="center" wrap="wrap">
+                      {WATCHLIST_PACKS.map((pack) => (
+                        <Button
+                          key={pack.id}
+                          size="sm"
+                          variant={
+                            pack.id === (activeChannel?.slug || "").toLowerCase()
+                              ? "secondary"
+                              : "ghost"
+                          }
+                          label={pack.label}
+                          icon={<Sparkles size={13} />}
+                          onClick={() => setHandleChips(pack.handles)}
+                        />
+                      ))}
+                      {handleChips.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label="Clear"
+                          onClick={() => setHandleChips([])}
+                        />
+                      )}
+                    </HStack>
                   </HStack>
 
                   <div className="flex min-h-[44px] flex-wrap items-center gap-1.5 rounded-element border border-hairline bg-subtle px-2.5 py-1.5 focus-within:border-strong focus-within:ring-2 focus-within:ring-accent/20">
@@ -715,17 +745,19 @@ export default function ResearchPage() {
                       }}
                       onBlur={commitHandleDraft}
                       aria-label="Add channel handle"
-                      placeholder="Type @handle or channel URL & press Enter (e.g. @Fireship)"
-                      className="min-w-[210px] flex-1 bg-transparent py-1 font-mono text-[12px] text-ink outline-none placeholder:text-secondary/70"
+                      placeholder="Paste comma-separated @handles or channel URLs & press Enter (e.g. @ChrisWilliamson, @TheoVon)"
+                      className="min-w-[230px] flex-1 bg-transparent py-1 font-mono text-[12px] text-ink outline-none placeholder:text-secondary/70"
                     />
                   </div>
 
                   <HStack wrap="wrap" align="center" gap={2}>
                     <Text type="supporting" color="secondary">
-                      Starters:
+                      {channelPreset.packName}:
                     </Text>
                     {channelPreset.handles.map((handle) => {
-                      const alreadyAdded = handleChips.includes(handle);
+                      const alreadyAdded = handleChips.some(
+                        (item) => item.toLowerCase() === handle.toLowerCase()
+                      );
                       return (
                         <Token
                           key={handle}
@@ -735,7 +767,9 @@ export default function ResearchPage() {
                           icon={!alreadyAdded ? <Plus size={11} /> : undefined}
                           onClick={() =>
                             setHandleChips((prev) =>
-                              alreadyAdded ? prev.filter((h) => h !== handle) : [...prev, handle]
+                              alreadyAdded
+                                ? prev.filter((h) => h.toLowerCase() !== handle.toLowerCase())
+                                : [...prev, handle]
                             )
                           }
                         />
@@ -882,25 +916,31 @@ export default function ResearchPage() {
                       </Field>
                     </div>
 
-                    <div className="lg:col-span-3">
+                    <div className="lg:col-span-5">
                       <Field label="Exclude Terms (comma)">
                         <Input
                           value={excludeInput}
                           onChange={(e) => setExcludeInput(e.target.value)}
-                          placeholder="compilation, reaction"
+                          placeholder="bollywood, doraemon, compilation, reaction, motivation, whatsapp status"
                         />
                       </Field>
                     </div>
-
-                    <div className="flex items-end pb-1.5 lg:col-span-2">
-                      <CheckboxInput
-                        size="sm"
-                        label="9:16 Only"
-                        value={shortsOnly}
-                        onChange={(checked) => setShortsOnly(checked)}
-                      />
-                    </div>
                   </div>
+
+                  <HStack align="center" gap={5} wrap="wrap">
+                    <CheckboxInput
+                      size="sm"
+                      label="9:16 Only"
+                      value={shortsOnly}
+                      onChange={(checked) => setShortsOnly(checked)}
+                    />
+                    <CheckboxInput
+                      size="sm"
+                      label="English / US Feed Only"
+                      value={englishOnly}
+                      onChange={(checked) => setEnglishOnly(checked)}
+                    />
+                  </HStack>
 
                   {/* Action Row + Live Astryx ProgressBar */}
                   <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
@@ -914,7 +954,7 @@ export default function ResearchPage() {
                         onClick={() => void startDiscoveryScan()}
                       />
                       <Text type="supporting" color="secondary">
-                        Non-blocking · strict 9:16 + recency + view floor
+                        Non-blocking · Tier-1 US/EN locale · strict 9:16 + anti-spam
                       </Text>
                     </HStack>
 

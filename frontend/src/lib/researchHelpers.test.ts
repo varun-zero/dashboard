@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_EXCLUDE_INPUT,
+  WATCHLIST_PACKS,
   formatCompactNumber,
   formatRejectionSummary,
   formatRelativeAge,
@@ -13,32 +15,54 @@ import {
   parseCommaTerms,
 } from "./researchHelpers";
 
-test("getChannelPreset maps CastCutsFM and ByteCutsFM to niche-specific presets", () => {
+test("getChannelPreset maps CastCutsFM and ByteCutsFM to niche-specific presets and Watchlist Packs", () => {
   const cast = getChannelPreset({ slug: "castcutsfm", niche_category: "Podcasts & Streamers" });
-  assert.ok(cast.hashtags.includes("podcast"));
-  assert.ok(cast.handles.includes("@Flagrant"));
+  assert.ok(cast.hashtags.includes("podcastclips"));
+  assert.ok(cast.hashtags.includes("modernwisdom"));
+  assert.ok(!cast.hashtags.includes("podcast"));
+  assert.deepEqual(cast.handles, [
+    "@Flagrant",
+    "@TheoVon",
+    "@ChrisWilliamson",
+    "@DiaryOfACEO",
+    "@LexFridman",
+    "@JoeRogan",
+    "@Impaulsive",
+  ]);
 
   const byte = getChannelPreset({ slug: "bytecutsfm", niche_category: "Tech, AI & Business" });
   assert.ok(byte.hashtags.includes("aitools"));
-  assert.ok(byte.handles.includes("@Fireship"));
+  assert.deepEqual(byte.handles, [
+    "@Fireship",
+    "@MattWolfe",
+    "@NetworkChuck",
+    "@WesRoth",
+    "@GregIsenberg",
+    "@Theo",
+    "@YCombinator",
+  ]);
+
+  assert.equal(WATCHLIST_PACKS.length, 2);
+  assert.ok(DEFAULT_EXCLUDE_INPUT.includes("bollywood"));
+  assert.ok(DEFAULT_EXCLUDE_INPUT.includes("whatsapp status"));
 });
 
 test("hashtag and handle chip normalization deduplicates and sanitizes inputs", () => {
-  assert.equal(normalizeHashtagChip(" #Podcast! "), "podcast");
+  assert.equal(normalizeHashtagChip(" #PodcastClips! "), "podcastclips");
   assert.equal(normalizeHashtagChip("a"), null);
 
   assert.equal(normalizeHandleChip("Fireship"), "@Fireship");
   assert.equal(normalizeHandleChip("https://www.youtube.com/@MattWolfe/shorts"), "@MattWolfe");
   assert.equal(normalizeHandleChip("https://evil.example.com/@foo"), null);
 
-  const mergedTags = mergeChipInput(["podcast"], "#Podcast, aitools  coding", "hashtag");
-  assert.deepEqual(mergedTags, ["podcast", "aitools", "coding"]);
+  const mergedTags = mergeChipInput(["podcastclips"], "#PodcastClips, aitools  coding", "hashtag");
+  assert.deepEqual(mergedTags, ["podcastclips", "aitools", "coding"]);
 
   const mergedHandles = mergeChipInput(["@Fireship"], "@fireship, TheoVon", "handle");
   assert.deepEqual(mergedHandles, ["@Fireship", "@TheoVon"]);
 });
 
-test("formatting helpers handle velocity, compact views, relative age, and safe URLs", () => {
+test("formatting helpers handle velocity, compact views, relative age, safe URLs, and rejection breakdown", () => {
   assert.equal(formatCompactNumber(52000), "52.0K");
   assert.equal(formatCompactNumber(1_450_000), "1.4M");
   assert.equal(formatVelocity(125_000), "125K/d");
@@ -54,7 +78,7 @@ test("formatting helpers handle velocity, compact views, relative age, and safe 
 
   assert.deepEqual(parseCommaTerms("compilation, reaction , "), ["compilation", "reaction"]);
   assert.equal(
-    formatRejectionSummary({ non_short: 4, too_old: 2, low_views: 0 }),
-    "4 non-Short / 16:9 · 2 too old"
+    formatRejectionSummary({ non_short: 4, non_english: 3, spam_hijack: 2, too_old: 1, low_views: 0 }),
+    "4 non-Short / 16:9 · 3 non-English / regional · 2 hashtag spam · 1 too old"
   );
 });

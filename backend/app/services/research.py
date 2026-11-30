@@ -56,10 +56,79 @@ _YT_ID_PATTERNS = (
     re.compile(r"/embed/([A-Za-z0-9_-]{11})"),
 )
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{2,64}$")
+_LOCALE_RE = re.compile(r"^[A-Za-z]{2}$")
+
+# Non-Latin Unicode blocks (Devanagari, Indic, Arabic, Cyrillic, CJK, Kana, Hangul, Thai, Hebrew, Greek, etc.)
+_NON_LATIN_SCRIPT_RE = re.compile(
+    r"[\u0370-\u03FF"  # Greek
+    r"\u0400-\u052F"   # Cyrillic
+    r"\u0590-\u05FF"   # Hebrew
+    r"\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"  # Arabic
+    r"\u0900-\u0D7F"   # Devanagari + Indic scripts
+    r"\u0E00-\u0E7F"   # Thai
+    r"\u1100-\u11FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]"  # CJK / Kana / Hangul
+)
+
+# High-confidence Hinglish / regional / non-Tier-1 spam tokens (matched case-insensitively)
+_REGIONAL_SPAM_RE = re.compile(
+    r"(?:"
+    r"\bke\s+sath\b|\baur\b|\bbollywood\b|\bdoraemon\b|\bnobita\b|"
+    r"voiceoverby|bacchamatbolna|harshbeniwal|wkwkproject|\bwhatsapp\s+status\b|"
+    r"\bkaise\b|\bkyun\b|\bnahi\b|\bbhai\b|\bshayar[i]?\b|\btollywood\b|"
+    r"\bcuma\b|\bdoang\b|\bkaget\b|\bbagaikan\b|\bbanget\b|\bngakak\b|\btrollface\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_PODCAST_HASHTAGS = {"podcast", "podcastclips", "podcasts", "podcastclip"}
+
+_SPAM_HIJACK_TAGS = {
+    "shortsfeed",
+    "shortvideo",
+    "viralshorts",
+    "viral",
+    "trending",
+    "trendingshorts",
+    "ytshorts",
+    "fyp",
+    "funny",
+    "comedy",
+    "cartoon",
+    "memes",
+    "trollface",
+    "troll",
+    "edit",
+    "edits",
+    "sigma",
+    "attitudestatus",
+    "wkwkproject",
+}
+
+# Canonical active YouTube /shorts handles when friendly creator handles 404 or lack a /shorts tab.
+KNOWN_SHORTS_HANDLE_ALIASES: dict[str, str] = {
+    "@flagrant": "@OfficialFlagrant",
+    "@chriswilliamson": "@ChrisWillx",
+    "@diaryofaceo": "@TheDiaryOfACEO",
+    "@mattwolfe": "@mreflow",
+}
+
+_PODCAST_SIGNAL_RE = re.compile(
+    r"\b(?:"
+    r"podcast|podcasts|interview|interviews|episode|ep\s*#?\d+|host|guest|"
+    r"clips?|debate|debates|conversation|talk\s+show|talks|"
+    r"rogan|jre|theo\s*von|flagrant|schulz|williamson|modern\s*wisdom|"
+    r"diary\s+of\s+a\s+ceo|doac|bartlett|lex\s*fridman|impaulsive|logan\s*paul|"
+    r"huberman|shawn\s*ryan|patrick\s*bet|pbd|valuetainment|all-in|all\s+in\s+pod|"
+    r"comedian|founder|ceo|billionaire|psychologist|neuroscientist|author|professor|"
+    r"mic|studio|asked|explains|reveals|admits|breaks\s+down"
+    r")\b",
+    re.IGNORECASE,
+)
 
 YDL_SOCKET_TIMEOUT = 15
 MAX_HYDRATE_WORKERS = 4
 MAX_STAGE1_CANDIDATES = 120
+WATCHLIST_SHORTS_PER_HANDLE = 30
 
 
 # ---------------------------------------------------------- normalization ---
@@ -186,16 +255,44 @@ def build_youtube_search_sp(max_age_days: int | None, shorts_only: bool = True) 
     return base64.b64encode(outer).decode("ascii")
 
 
+def normalize_locale(locale: str | None) -> str:
+    cleaned = (locale or "US").strip().upper()
+    if _LOCALE_RE.match(cleaned):
+        return cleaned
+    return "US"
+
+
+def build_youtube_hashtag_shorts_url(
+    tag: str,
+    *,
+    locale: str = "US",
+    english_only: bool = True,
+) -> str:
+    gl = normalize_locale(locale)
+    base = f"https://www.youtube.com/hashtag/{tag}/shorts"
+    if english_only:
+        return f"{base}?gl={gl}&hl=en"
+    return f"{base}?gl={gl}"
+
+
 def build_youtube_search_url(
     query: str,
     max_age_days: int | None,
     shorts_only: bool = True,
+    *,
+    locale: str = "US",
+    english_only: bool = True,
 ) -> str:
     sp = build_youtube_search_sp(max_age_days, shorts_only=shorts_only)
     search_q = query.strip()
     if shorts_only and "#shorts" not in search_q.lower() and "shorts" not in search_q.lower():
         search_q = f"{search_q} #shorts"
-    return f"https://www.youtube.com/results?search_query={quote_plus(search_q)}&sp={quote_plus(sp)}"
+    gl = normalize_locale(locale)
+    hl_param = "&hl=en" if english_only else ""
+    return (
+        f"https://www.youtube.com/results?search_query={quote_plus(search_q)}"
+        f"&sp={quote_plus(sp)}&gl={gl}{hl_param}"
+    )
 
 
 # ------------------------------------------------------- pure filter math ---
@@ -328,6 +425,14 @@ def normalize_ydl_entry(
             seen_tags.add(norm)
             merged_tags.append(norm)
 
+    language = str(entry.get("language") or "").strip().lower()
+    raw_yt_tags = entry.get("tags")
+    yt_tags = (
+        [normalize_hashtag(str(t)) for t in raw_yt_tags if normalize_hashtag(str(t))][:30]
+        if isinstance(raw_yt_tags, list)
+        else []
+    )
+
     return {
         "platform": "youtube_shorts",
         "source_url": canonical_url,
@@ -348,8 +453,74 @@ def normalize_ydl_entry(
         "width": width,
         "height": height,
         "description": description,
+        "language": language,
+        "yt_tags": yt_tags,
         "creator_key": str(entry.get("_creator_key") or "").lower(),
     }
+
+
+def has_non_latin_script(text: str | None) -> bool:
+    return bool(text and _NON_LATIN_SCRIPT_RE.search(text))
+
+
+def has_regional_spam_tokens(text: str | None) -> bool:
+    return bool(text and _REGIONAL_SPAM_RE.search(text))
+
+
+def is_non_english_candidate(item: dict[str, Any]) -> bool:
+    """Return True when metadata, title script, or high-confidence Hinglish/regional tokens indicate non-English."""
+    lang = str(item.get("language") or "").strip().lower()
+    if lang and not lang.startswith("en"):
+        return True
+
+    title = str(item.get("source_title") or "")
+    creator = str(item.get("creator_name") or "")
+    if has_non_latin_script(title):
+        return True
+    if has_regional_spam_tokens(title) or has_regional_spam_tokens(creator):
+        return True
+    return False
+
+
+def is_podcast_hashtag_spam_hijack(
+    item: dict[str, Any],
+    *,
+    source_mode: str = "",
+    queried_hashtags: list[str] | None = None,
+) -> bool:
+    """Reject obvious viral hashtag-hijack spam when scanning podcast hashtags."""
+    effective_mode = (source_mode or str(item.get("source_mode") or "")).lower()
+    if effective_mode != "hashtag":
+        return False
+
+    q_tags = {normalize_hashtag(t) for t in (queried_hashtags or []) if t}
+    item_tags = {normalize_hashtag(t) for t in (item.get("hashtags") or []) if t}
+    item_yt_tags = {normalize_hashtag(t) for t in (item.get("yt_tags") or []) if t}
+    all_tags = item_tags | item_yt_tags
+
+    scanning_podcast = bool(q_tags & _PODCAST_HASHTAGS) or (
+        not q_tags and bool(item_tags & _PODCAST_HASHTAGS)
+    )
+    if not scanning_podcast:
+        return False
+
+    # Classic Shorts hashtag hijack signature: #shortsfeed + #viral / #shortvideo,
+    # or >= 3 generic viral/meme spam tags stuffed into a non-podcast clip.
+    has_classic_hijack = "shortsfeed" in all_tags and (
+        "viral" in all_tags or "shortvideo" in all_tags or "viralshorts" in all_tags
+    )
+    spam_tag_hits = len(all_tags & _SPAM_HIJACK_TAGS)
+    if not has_classic_hijack and spam_tag_hits < 3:
+        return False
+
+    # Strip #hashtags from title & description before checking for real podcast/interview signal
+    # so stuffed tags like "#podcast #shortsfeed #viral #shortvideo" don't spoof genuine signal.
+    title_clean = _HASHTAG_RE.sub(" ", str(item.get("source_title") or ""))
+    desc_clean = _HASHTAG_RE.sub(" ", str(item.get("description") or ""))
+    creator = str(item.get("creator_name") or "")
+    signal_corpus = f"{title_clean} {creator} {desc_clean}"
+
+    return not bool(_PODCAST_SIGNAL_RE.search(signal_corpus))
 
 
 def evaluate_and_rank_candidates(
@@ -364,10 +535,15 @@ def evaluate_and_rank_candidates(
     exclude_terms: list[str] | None = None,
     max_results: int = 20,
     creator_medians: dict[str, float] | None = None,
+    english_only: bool = True,
+    source_mode: str = "",
+    queried_hashtags: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Apply strict Shorts geometry, recency, view-floor, duration, and ratio filters and rank."""
+    """Apply strict Shorts geometry, language/spam, recency, view-floor, duration, and ratio filters and rank."""
     rejected: dict[str, int] = {
         "non_short": 0,
+        "non_english": 0,
+        "spam_hijack": 0,
         "too_old": 0,
         "low_views": 0,
         "duration_band": 0,
@@ -407,23 +583,37 @@ def evaluate_and_rank_candidates(
                 rejected["non_short"] += 1
                 continue
 
-        # 2. Duration band
+        # 2. Strict Tier-1 English & anti-regional-spam filter
+        if english_only and is_non_english_candidate(item):
+            rejected["non_english"] += 1
+            continue
+
+        # 3. Anti-hashtag-hijack spam filter (e.g. #podcast + #shortsfeed + #viral spam)
+        if is_podcast_hashtag_spam_hijack(
+            item,
+            source_mode=source_mode,
+            queried_hashtags=queried_hashtags,
+        ):
+            rejected["spam_hijack"] += 1
+            continue
+
+        # 4. Duration band
         if not matches_duration_band(duration, duration_band):
             rejected["duration_band"] += 1
             continue
 
-        # 3. Strict recency / max_age_days check
+        # 5. Strict recency / max_age_days check
         if max_age_days is not None:
             if age_days is None or age_days > float(max_age_days):
                 rejected["too_old"] += 1
                 continue
 
-        # 4. Minimum view floor
+        # 6. Minimum view floor
         if views < min_views:
             rejected["low_views"] += 1
             continue
 
-        # 5. Exclude terms
+        # 7. Exclude terms
         if cleaned_excludes:
             haystack = " ".join([
                 str(item.get("source_title") or ""),
@@ -434,7 +624,7 @@ def evaluate_and_rank_candidates(
                 rejected["excluded_term"] += 1
                 continue
 
-        # 6. Outlier ratio (creator median -> creator subs -> cohort median)
+        # 8. Outlier ratio (creator median -> creator subs -> cohort median)
         creator_key = str(item.get("creator_key") or "").lower()
         subs = int(item.get("creator_subscribers") or 0)
         if creator_key and creator_key in medians and medians[creator_key] > 0:
@@ -467,7 +657,14 @@ def evaluate_and_rank_candidates(
 
 # ------------------------------------------------------- yt-dlp execution ---
 
-def _base_ydl_opts(*, flat: bool = False, playlist_end: int | None = None) -> dict[str, Any]:
+def _base_ydl_opts(
+    *,
+    flat: bool = False,
+    playlist_end: int | None = None,
+    locale: str = "US",
+    english_only: bool = True,
+) -> dict[str, Any]:
+    gl = normalize_locale(locale)
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -477,7 +674,22 @@ def _base_ydl_opts(*, flat: bool = False, playlist_end: int | None = None) -> di
         "retries": 1,
         "extractor_retries": 1,
         "noplaylist": False,
+        "http_headers": {
+            "Accept-Language": "en-US,en;q=0.9",
+            "Cookie": f"PREF=hl=en&gl={gl}&f6=40000000",
+        },
+        "extractor_args": {
+            "youtube": {
+                "lang": ["en"],
+            }
+        },
     }
+    if not english_only:
+        opts["http_headers"] = {
+            "Accept-Language": f"en-{gl},en;q=0.8",
+            "Cookie": f"PREF=gl={gl}&f6=40000000",
+        }
+        opts.pop("extractor_args", None)
     if flat:
         opts["extract_flat"] = "in_playlist"
     if playlist_end is not None:
@@ -485,8 +697,19 @@ def _base_ydl_opts(*, flat: bool = False, playlist_end: int | None = None) -> di
     return opts
 
 
-def _extract_flat_entries(target_url: str, limit: int) -> list[dict[str, Any]]:
-    opts = _base_ydl_opts(flat=True, playlist_end=limit)
+def _extract_flat_entries(
+    target_url: str,
+    limit: int,
+    *,
+    locale: str = "US",
+    english_only: bool = True,
+) -> list[dict[str, Any]]:
+    opts = _base_ydl_opts(
+        flat=True,
+        playlist_end=limit,
+        locale=locale,
+        english_only=english_only,
+    )
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(target_url, download=False)
@@ -513,8 +736,13 @@ def _extract_flat_entries(target_url: str, limit: int) -> list[dict[str, Any]]:
     return results
 
 
-def _hydrate_single_candidate(url: str) -> dict[str, Any] | None:
-    opts = _base_ydl_opts(flat=False)
+def _hydrate_single_candidate(
+    url: str,
+    *,
+    locale: str = "US",
+    english_only: bool = True,
+) -> dict[str, Any] | None:
+    opts = _base_ydl_opts(flat=False, locale=locale, english_only=english_only)
     opts["noplaylist"] = True
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -643,13 +871,23 @@ def _stage1_discover(
     parsed: dict[str, Any],
     payload: ScanRequest,
     existing_video_ids: set[str],
-) -> tuple[list[dict[str, Any]], dict[str, float]]:
+) -> tuple[list[dict[str, Any]], dict[str, float], dict[str, int]]:
     """Fast Stage 1 flat discovery + pre-filtering."""
     mode = parsed["mode"]
     max_age = parsed["max_age_days"]
-    candidate_budget = min(MAX_STAGE1_CANDIDATES, max(20, payload.max_results * 4))
+    locale = normalize_locale(payload.locale)
+    english_only = bool(payload.english_only)
+    candidate_budget = min(MAX_STAGE1_CANDIDATES, max(24, payload.max_results * 4))
     discovered_by_id: dict[str, dict[str, Any]] = {}
     creator_medians: dict[str, float] = {}
+    stage1_rejected: dict[str, int] = {
+        "non_short": 0,
+        "non_english": 0,
+        "duration_band": 0,
+        "low_views": 0,
+        "excluded_term": 0,
+        "low_ratio": 0,
+    }
 
     def record_entry(entry: dict[str, Any], tag: str | None = None, creator_key: str = "") -> None:
         raw_url = str(entry.get("url") or entry.get("webpage_url") or "")
@@ -681,28 +919,79 @@ def _stage1_discover(
 
     if mode == "hashtag":
         tags: list[str] = parsed["hashtags"]
-        per_tag = max(12, candidate_budget // max(len(tags), 1))
+        per_tag = max(16, candidate_budget // max(len(tags), 1))
         for tag in tags:
-            feed_url = f"https://www.youtube.com/hashtag/{tag}/shorts"
-            entries = _extract_flat_entries(feed_url, per_tag)
+            feed_url = build_youtube_hashtag_shorts_url(
+                tag,
+                locale=locale,
+                english_only=english_only,
+            )
+            entries = _extract_flat_entries(
+                feed_url,
+                per_tag,
+                locale=locale,
+                english_only=english_only,
+            )
+            # Some yt-dlp versions reject query params on /hashtag/<tag>/shorts; fall back cleanly.
+            if not entries:
+                entries = _extract_flat_entries(
+                    f"https://www.youtube.com/hashtag/{tag}/shorts",
+                    per_tag,
+                    locale=locale,
+                    english_only=english_only,
+                )
             for e in entries:
                 record_entry(e, tag=tag)
             # Sparse fallback: query YouTube Shorts-filtered search for #<tag>
             if len(entries) < max(6, per_tag // 2):
-                fallback_url = build_youtube_search_url(f"#{tag}", max_age, shorts_only=payload.shorts_only)
-                fb_entries = _extract_flat_entries(fallback_url, per_tag)
+                fallback_url = build_youtube_search_url(
+                    f"#{tag}",
+                    max_age,
+                    shorts_only=payload.shorts_only,
+                    locale=locale,
+                    english_only=english_only,
+                )
+                fb_entries = _extract_flat_entries(
+                    fallback_url,
+                    per_tag,
+                    locale=locale,
+                    english_only=english_only,
+                )
                 if not fb_entries:
-                    fb_entries = _extract_flat_entries(f"ytsearch{per_tag}:#{tag} #shorts", per_tag)
+                    fb_entries = _extract_flat_entries(
+                        f"ytsearch{per_tag}:#{tag} #shorts",
+                        per_tag,
+                        locale=locale,
+                        english_only=english_only,
+                    )
                 for e in fb_entries:
                     record_entry(e, tag=tag)
 
     elif mode == "search":
         query: str = parsed["query"]
-        search_url = build_youtube_search_url(query, max_age, shorts_only=payload.shorts_only)
-        entries = _extract_flat_entries(search_url, candidate_budget)
+        search_url = build_youtube_search_url(
+            query,
+            max_age,
+            shorts_only=payload.shorts_only,
+            locale=locale,
+            english_only=english_only,
+        )
+        entries = _extract_flat_entries(
+            search_url,
+            candidate_budget,
+            locale=locale,
+            english_only=english_only,
+        )
         if len(entries) < 4:
             # Fallback to ytsearch if YouTube results URL layout returns sparse entries.
-            entries.extend(_extract_flat_entries(f"ytsearch{min(candidate_budget, 40)}:{query}", min(candidate_budget, 40)))
+            entries.extend(
+                _extract_flat_entries(
+                    f"ytsearch{min(candidate_budget, 40)}:{query}",
+                    min(candidate_budget, 40),
+                    locale=locale,
+                    english_only=english_only,
+                )
+            )
         for e in entries:
             record_entry(e)
             for t in parsed.get("hashtags") or []:
@@ -712,10 +1001,54 @@ def _stage1_discover(
 
     elif mode == "channel_shorts":
         handles: list[tuple[str, str]] = parsed["handles"]
-        per_handle = max(20, candidate_budget // max(len(handles), 1))
-        for display_handle, tab_url in handles:
-            entries = _extract_flat_entries(tab_url, per_handle)
+        per_handle = WATCHLIST_SHORTS_PER_HANDLE
+
+        def _fetch_handle(item: tuple[str, str]) -> tuple[str, list[dict[str, Any]]]:
+            display_handle, tab_url = item
             key = display_handle.lower()
+            hl_part = "&hl=en" if english_only else ""
+            localized_url = f"{tab_url}?gl={locale}{hl_part}"
+            found_entries = _extract_flat_entries(
+                localized_url,
+                per_handle,
+                locale=locale,
+                english_only=english_only,
+            )
+            if not found_entries:
+                found_entries = _extract_flat_entries(
+                    tab_url,
+                    per_handle,
+                    locale=locale,
+                    english_only=english_only,
+                )
+            # Fall back to canonical active YouTube Shorts handle if the vanity handle 404s or has <5 Shorts.
+            alias = KNOWN_SHORTS_HANDLE_ALIASES.get(key)
+            if alias and len(found_entries) < 5:
+                alias_base = f"https://www.youtube.com/{alias}/shorts"
+                alias_entries = _extract_flat_entries(
+                    f"{alias_base}?gl={locale}{hl_part}",
+                    per_handle,
+                    locale=locale,
+                    english_only=english_only,
+                )
+                if not alias_entries:
+                    alias_entries = _extract_flat_entries(
+                        alias_base,
+                        per_handle,
+                        locale=locale,
+                        english_only=english_only,
+                    )
+                if len(alias_entries) > len(found_entries):
+                    found_entries = alias_entries
+            return key, found_entries
+
+        if len(handles) > 1:
+            with ThreadPoolExecutor(max_workers=min(MAX_HYDRATE_WORKERS, len(handles))) as pool:
+                handle_batches = list(pool.map(_fetch_handle, handles))
+        else:
+            handle_batches = [_fetch_handle(h) for h in handles]
+
+        for key, entries in handle_batches:
             sample_views = [
                 int(e.get("view_count"))
                 for e in entries
@@ -728,7 +1061,7 @@ def _stage1_discover(
 
     # Pre-filter obvious Stage 1 rejects before spending Stage 2 hydration calls.
     cleaned_excludes = [t.strip().lower() for t in payload.exclude_terms if t and t.strip()]
-    stage2_queue: list[dict[str, Any]] = []
+    stage2_candidates: list[dict[str, Any]] = []
     for vid, cand in discovered_by_id.items():
         if vid in existing_video_ids:
             continue
@@ -737,27 +1070,57 @@ def _stage1_discover(
             try:
                 dur_int = int(round(float(flat_dur)))
                 if payload.shorts_only and dur_int > 180:
+                    stage1_rejected["non_short"] += 1
                     continue
                 if dur_int > 0 and not matches_duration_band(dur_int, payload.duration_band):
+                    stage1_rejected["duration_band"] += 1
                     continue
             except (ValueError, TypeError):
                 pass
+        flat_title = str(cand.get("flat_title") or "")
+        if english_only and flat_title:
+            if has_non_latin_script(flat_title) or has_regional_spam_tokens(flat_title):
+                stage1_rejected["non_english"] += 1
+                continue
+        if cleaned_excludes and flat_title:
+            title_low = flat_title.lower()
+            if any(term in title_low for term in cleaned_excludes):
+                stage1_rejected["excluded_term"] += 1
+                continue
+
         flat_views = cand.get("flat_views")
+        est_ratio: float | None = None
         if flat_views is not None:
             try:
-                if int(flat_views) < payload.min_views:
+                fv = int(flat_views)
+                if fv < payload.min_views:
+                    stage1_rejected["low_views"] += 1
                     continue
+                ck = str(cand.get("creator_key") or "").lower()
+                if mode == "channel_shorts" and ck in creator_medians and creator_medians[ck] > 0:
+                    est_ratio = fv / max(creator_medians[ck], 100.0)
+                    if payload.min_ratio > 0 and est_ratio < payload.min_ratio * 0.95:
+                        stage1_rejected["low_ratio"] += 1
+                        continue
             except (ValueError, TypeError):
                 pass
-        if cleaned_excludes and cand.get("flat_title"):
-            title_low = cand["flat_title"].lower()
-            if any(term in title_low for term in cleaned_excludes):
-                continue
-        stage2_queue.append(cand)
-        if len(stage2_queue) >= candidate_budget:
-            break
+        cand["_est_ratio"] = est_ratio
+        stage2_candidates.append(cand)
 
-    return stage2_queue, creator_medians
+    # For multi-handle watchlist scans, prioritize the highest estimated outlier ratios across all handles.
+    if mode == "channel_shorts":
+        stage2_candidates.sort(
+            key=lambda c: (
+                c.get("_est_ratio") is not None,
+                float(c.get("_est_ratio") or 0.0),
+                int(c.get("flat_views") or 0),
+            ),
+            reverse=True,
+        )
+
+    stage2_queue = stage2_candidates[:candidate_budget]
+    cleaned_stage1_rejected = {k: v for k, v in stage1_rejected.items() if v > 0}
+    return stage2_queue, creator_medians, cleaned_stage1_rejected
 
 
 def run_discovery_pipeline(
@@ -773,6 +1136,8 @@ def run_discovery_pipeline(
     label, parsed = validate_scan_request(payload)
     mode = parsed["mode"]
     max_age = parsed["max_age_days"]
+    locale = normalize_locale(payload.locale)
+    english_only = bool(payload.english_only)
 
     if mode == "url":
         if on_progress:
@@ -785,7 +1150,7 @@ def run_discovery_pipeline(
     if on_progress:
         on_progress(f"Discovering candidates for {label}", 0, 0, 0)
 
-    stage2_queue, creator_medians = _stage1_discover(
+    stage2_queue, creator_medians, stage1_rejected = _stage1_discover(
         parsed, payload, existing_video_ids or set()
     )
     total_candidates = len(stage2_queue)
@@ -793,14 +1158,18 @@ def run_discovery_pipeline(
         on_progress(f"Hydrating metadata ({total_candidates} candidates)", 0, total_candidates, 0)
 
     if total_candidates == 0:
-        return label, [], {}, 0
+        return label, [], stage1_rejected, 0
 
     hydrated: list[dict[str, Any]] = []
     checked = 0
     now_utc = datetime.now(UTC)
 
     def worker(cand: dict[str, Any]) -> dict[str, Any] | None:
-        raw = _hydrate_single_candidate(cand["url"])
+        raw = _hydrate_single_candidate(
+            cand["url"],
+            locale=locale,
+            english_only=english_only,
+        )
         if not raw:
             return None
         raw["_creator_key"] = cand.get("creator_key") or ""
@@ -846,12 +1215,20 @@ def run_discovery_pipeline(
         exclude_terms=payload.exclude_terms,
         max_results=payload.max_results,
         creator_medians=creator_medians,
+        english_only=english_only,
+        source_mode=mode,
+        queried_hashtags=parsed.get("hashtags"),
     )
+
+    merged_rejected = dict(rejected)
+    for k, v in stage1_rejected.items():
+        if v > 0:
+            merged_rejected[k] = merged_rejected.get(k, 0) + v
 
     if on_progress:
         on_progress("Saving results", total_candidates, total_candidates, len(ranked))
 
-    return label, ranked, rejected, checked
+    return label, ranked, merged_rejected, checked
 
 
 # ------------------------------------------------------- DB upsert helper ---

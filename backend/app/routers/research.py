@@ -71,6 +71,7 @@ def list_leads(
     max_age_days: int | None = Query(default=None, ge=1, le=3650),
     hashtag: str | None = None,
     search: str | None = None,
+    limit: int = Query(default=250, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
     query = select(OutlierLead)
@@ -106,7 +107,7 @@ def list_leads(
     else:
         query = query.order_by(OutlierLead.views_per_day.desc(), OutlierLead.outlier_ratio.desc(), OutlierLead.id.desc())
 
-    return db.scalars(query).all()
+    return db.scalars(query.limit(limit)).all()
 
 
 @router.post("/scans", response_model=ScanJobOut, status_code=status.HTTP_202_ACCEPTED)

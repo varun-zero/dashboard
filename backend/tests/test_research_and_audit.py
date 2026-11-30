@@ -142,6 +142,189 @@ class PureLogicAndAuditTests(unittest.TestCase):
         self.assertEqual(label, "#podcast, #aitools")
         self.assertEqual(parsed["hashtags"], ["podcast", "aitools"])
 
+    def test_us_english_locale_ydl_opts_and_urls(self) -> None:
+        from app.services.research import (
+            _base_ydl_opts,
+            build_youtube_hashtag_shorts_url,
+            build_youtube_search_url,
+        )
+
+        opts = _base_ydl_opts(flat=True, playlist_end=30, locale="US", english_only=True)
+        self.assertEqual(opts["http_headers"]["Accept-Language"], "en-US,en;q=0.9")
+        self.assertEqual(opts["http_headers"]["Cookie"], "PREF=hl=en&gl=US&f6=40000000")
+        self.assertEqual(opts["extractor_args"], {"youtube": {"lang": ["en"]}})
+
+        search_url = build_youtube_search_url("podcast debate", 30, shorts_only=True, locale="US", english_only=True)
+        self.assertIn("gl=US&hl=en", search_url)
+
+        tag_url = build_youtube_hashtag_shorts_url("podcastclips", locale="US", english_only=True)
+        self.assertEqual(tag_url, "https://www.youtube.com/hashtag/podcastclips/shorts?gl=US&hl=en")
+
+    def test_english_only_and_hashtag_spam_hijack_filtering(self) -> None:
+        from app.services.research import evaluate_and_rank_candidates, normalize_ydl_entry
+
+        now = datetime(2026, 6, 1, tzinfo=UTC)
+        recent = (now - timedelta(days=2)).strftime("%Y%m%d")
+
+        def make_short(vid: str, title: str, **extra):
+            base = {
+                "id": vid,
+                "webpage_url": f"https://www.youtube.com/shorts/{vid}",
+                "title": title,
+                "uploader": extra.pop("uploader", "TierOneClips"),
+                "description": extra.pop("description", ""),
+                "view_count": extra.pop("view_count", 450_000),
+                "channel_follower_count": extra.pop("subs", 50_000),
+                "duration": 40,
+                "width": 1080,
+                "height": 1920,
+                "upload_date": recent,
+            }
+            base.update(extra)
+            return normalize_ydl_entry(
+                base,
+                source_mode="hashtag",
+                matched_hashtags=["podcastclips"],
+                now_utc=now,
+            )
+
+        candidates = [
+            # 1. Explicit non-English language metadata
+            make_short("lang_hi_001", "Amazing viral story #podcastclips", language="hi"),
+            # 2. Non-Latin script (Devanagari) in title
+            make_short("devanag_002", "बड़ा खुलासा पॉडकास्ट #podcastclips", language=""),
+            # 3. Non-Latin script (Cyrillic) in title
+            make_short("cyrillic003", "Подкаст про успех #podcastclips", language=""),
+            # 4. Hinglish / regional spam token ("ke sath", "doraemon", "bacchamatbolna")
+            make_short("hinglish004", "Doraemon ke sath funny scene #podcastclips", uploader="voiceoverby_clips"),
+            make_short("hinglish005", "Best story aur magic #podcastclips", uploader="bacchamatbolna"),
+            # 5. Hashtag-hijack spam (#podcast + #shortsfeed + #viral + #shortvideo, no podcast signal)
+            make_short(
+                "hijack__006",
+                "Insane street magic trick #podcast #shortsfeed #viral #shortvideo",
+                uploader="MagicDaily",
+                description="Watch until the end! #shortsfeed #viral #shortvideo #podcast",
+            ),
+            # 6. Legitimate English Tier-1 podcast clip (even with "aura" and #shortsfeed #viral)
+            make_short(
+                "goodpod_007",
+                "Chris Williamson explains why confidence aura matters in an interview #podcastclips #shortsfeed #viral",
+                uploader="Modern Wisdom Clips",
+                description="Full podcast episode out now.",
+                language="en-US",
+            ),
+        ]
+
+        ranked, rejected = evaluate_and_rank_candidates(
+            candidates,
+            shorts_only=True,
+            max_age_days=30,
+            min_views=50_000,
+            min_ratio=2.0,
+            duration_band="sweet_spot",
+            sort_by="velocity",
+            max_results=15,
+            english_only=True,
+            source_mode="hashtag",
+            queried_hashtags=["podcastclips"],
+        )
+
+        self.assertEqual([r["video_id"] for r in ranked], ["goodpod_007"])
+        self.assertEqual(rejected.get("non_english"), 5)
+        self.assertEqual(rejected.get("spam_hijack"), 1)
+
+    def test_multi_handle_watchlist_computes_per_channel_medians(self) -> None:
+        from app.schemas import ScanRequest
+        from app.services import research as research_mod
+
+        recent = (datetime.now(UTC) - timedelta(days=3)).strftime("%Y%m%d")
+
+        # Handle A (@ChrisWilliamson): median ~ 100k, one 400k (4x) outlier
+        chris_flat = [
+            {"id": f"cw_base_{i:02d}", "url": f"https://www.youtube.com/shorts/cw_base_{i:02d}", "title": f"Modern Wisdom Ep {i}", "view_count": 100_000, "duration": 38}
+            for i in range(29)
+        ] + [
+            {"id": "cw_hit__01", "url": "https://www.youtube.com/shorts/cw_hit__01", "title": "Why discipline beats motivation", "view_count": 400_000, "duration": 42}
+        ]
+
+        # Handle B (@TheoVon): median ~ 200k, one 700k (3.5x) outlier
+        theo_flat = [
+            {"id": f"tv_base_{i:02d}", "url": f"https://www.youtube.com/shorts/tv_base_{i:02d}", "title": f"This Past Weekend {i}", "view_count": 200_000, "duration": 36}
+            for i in range(29)
+        ] + [
+            {"id": "tv_hit__01", "url": "https://www.youtube.com/shorts/tv_hit__01", "title": "Theo Von's wildest childhood story", "view_count": 700_000, "duration": 45}
+        ]
+
+        def fake_flat(url: str, limit: int, *, locale: str = "US", english_only: bool = True):
+            self.assertEqual(limit, 30)
+            self.assertEqual(locale, "US")
+            self.assertTrue(english_only)
+            if "@ChrisWilliamson" in url:
+                return chris_flat
+            if "@TheoVon" in url:
+                return theo_flat
+            return []
+
+        def fake_hydrate(url: str, *, locale: str = "US", english_only: bool = True):
+            vid = url.rsplit("/", 1)[-1]
+            if vid == "cw_hit__01":
+                return {
+                    "id": vid,
+                    "webpage_url": url,
+                    "title": "Why discipline beats motivation",
+                    "uploader": "Chris Williamson",
+                    "view_count": 400_000,
+                    "channel_follower_count": 3_000_000,
+                    "duration": 42,
+                    "width": 1080,
+                    "height": 1920,
+                    "upload_date": recent,
+                    "language": "en",
+                }
+            if vid == "tv_hit__01":
+                return {
+                    "id": vid,
+                    "webpage_url": url,
+                    "title": "Theo Von's wildest childhood story",
+                    "uploader": "Theo Von",
+                    "view_count": 700_000,
+                    "channel_follower_count": 4_000_000,
+                    "duration": 45,
+                    "width": 1080,
+                    "height": 1920,
+                    "upload_date": recent,
+                    "language": "en",
+                }
+            return None
+
+        payload = ScanRequest(
+            channel_id=1,
+            source_mode="channel_shorts",
+            handles=["@ChrisWilliamson", "@TheoVon"],
+            upload_window="30d",
+            min_views=50_000,
+            min_ratio=2.0,
+            duration_band="sweet_spot",
+            sort_by="outlier_ratio",
+            shorts_only=True,
+            locale="US",
+            english_only=True,
+            max_results=10,
+        )
+
+        with (
+            mock.patch.object(research_mod, "_extract_flat_entries", side_effect=fake_flat),
+            mock.patch.object(research_mod, "_hydrate_single_candidate", side_effect=fake_hydrate),
+        ):
+            label, ranked, rejected, checked = research_mod.run_discovery_pipeline(payload)
+
+        self.assertEqual(label, "@ChrisWilliamson, @TheoVon")
+        self.assertEqual(checked, 2)
+        self.assertEqual([r["video_id"] for r in ranked], ["cw_hit__01", "tv_hit__01"])
+        self.assertEqual(ranked[0]["outlier_ratio"], 4.0)
+        self.assertEqual(ranked[1]["outlier_ratio"], 3.5)
+        self.assertEqual(rejected.get("low_ratio"), 58)
+
     def test_ssrf_protection_on_validate_youtube_url(self) -> None:
         from app.services.research import validate_youtube_url
 

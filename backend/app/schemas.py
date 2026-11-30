@@ -118,7 +118,7 @@ class LeadUpdate(BaseModel):
 
 class ScanRequest(BaseModel):
     channel_id: int
-    source_mode: SourceMode = "search"
+    source_mode: SourceMode = "channel_shorts"
     query: str | None = None
     hashtags: list[str] = Field(default_factory=list)
     handles: list[str] = Field(default_factory=list)
@@ -130,6 +130,8 @@ class ScanRequest(BaseModel):
     duration_band: DurationBand = "sweet_spot"
     sort_by: LeadSortBy = "velocity"
     shorts_only: bool = True
+    locale: str = Field(default="US", min_length=2, max_length=8)
+    english_only: bool = True
     exclude_terms: list[str] = Field(default_factory=list)
     max_results: int = Field(default=20, ge=1, le=50)
 

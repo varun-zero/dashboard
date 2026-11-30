@@ -1,20 +1,72 @@
 import type { Channel } from "@/types";
 
 export interface ChannelStarterPreset {
+  packName: string;
   hashtags: string[];
   handles: string[];
+  defaultExcludeTerms: string[];
   sampleQuery: string;
 }
 
+export interface WatchlistPack {
+  id: string;
+  label: string;
+  handles: string[];
+}
+
+export const DEFAULT_EXCLUDE_TERMS: string[] = [
+  "bollywood",
+  "doraemon",
+  "compilation",
+  "reaction",
+  "motivation",
+  "whatsapp status",
+];
+
+export const DEFAULT_EXCLUDE_INPUT = DEFAULT_EXCLUDE_TERMS.join(", ");
+
+export const WATCHLIST_PACKS: WatchlistPack[] = [
+  {
+    id: "castcutsfm",
+    label: "CastCutsFM Watchlist (7)",
+    handles: [
+      "@Flagrant",
+      "@TheoVon",
+      "@ChrisWilliamson",
+      "@DiaryOfACEO",
+      "@LexFridman",
+      "@JoeRogan",
+      "@Impaulsive",
+    ],
+  },
+  {
+    id: "bytecutsfm",
+    label: "ByteCutsFM Watchlist (7)",
+    handles: [
+      "@Fireship",
+      "@MattWolfe",
+      "@NetworkChuck",
+      "@WesRoth",
+      "@GregIsenberg",
+      "@Theo",
+      "@YCombinator",
+    ],
+  },
+];
+
 const CHANNEL_PRESETS: Record<string, ChannelStarterPreset> = {
   castcutsfm: {
-    hashtags: ["podcast", "podcastclips", "streamer", "debate", "interview"],
-    handles: ["@Flagrant", "@TheoVon"],
+    packName: "CastCutsFM Watchlist",
+    hashtags: ["podcastclips", "joerogan", "theovon", "modernwisdom", "flagrant", "debateclips"],
+    handles: WATCHLIST_PACKS[0].handles,
+    defaultExcludeTerms: DEFAULT_EXCLUDE_TERMS,
     sampleQuery: "podcast heated debate clips",
   },
   bytecutsfm: {
+    packName: "ByteCutsFM Watchlist",
     hashtags: ["aitools", "coding", "technews", "llm", "saas"],
-    handles: ["@Fireship", "@MattWolfe"],
+    handles: WATCHLIST_PACKS[1].handles,
+    defaultExcludeTerms: DEFAULT_EXCLUDE_TERMS,
     sampleQuery: "new ai coding tools",
   },
 };
@@ -32,8 +84,10 @@ export function getChannelPreset(channel?: Pick<Channel, "slug" | "niche_categor
     return CHANNEL_PRESETS.castcutsfm;
   }
   return {
-    hashtags: ["shorts", "viral", "podcast", "aitools"],
-    handles: ["@Fireship", "@Flagrant"],
+    packName: "Starter Watchlist",
+    hashtags: ["podcastclips", "aitools", "coding", "modernwisdom"],
+    handles: ["@ChrisWilliamson", "@TheoVon", "@Fireship", "@MattWolfe"],
+    defaultExcludeTerms: DEFAULT_EXCLUDE_TERMS,
     sampleQuery: "viral breakdown",
   };
 }
@@ -122,6 +176,8 @@ export function formatRejectionSummary(rejected: Record<string, number> | null |
   if (entries.length === 0) return "";
   const labels: Record<string, string> = {
     non_short: "non-Short / 16:9",
+    non_english: "non-English / regional",
+    spam_hijack: "hashtag spam",
     too_old: "too old",
     low_views: "low views",
     duration_band: "duration band",

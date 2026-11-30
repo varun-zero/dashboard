@@ -120,6 +120,8 @@ export interface ScanRequestPayload {
   duration_band: DurationBand;
   sort_by: LeadSortBy;
   shorts_only: boolean;
+  locale?: string;
+  english_only?: boolean;
   exclude_terms?: string[];
   max_results: number;
 }
