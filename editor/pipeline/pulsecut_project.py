@@ -35,12 +35,21 @@ def clamp_box(x: float, y: float, width: float, height: float) -> dict[str, floa
 
 def build_project(spec: EditSpec, output_mp4: str | Path) -> dict[str, Any]:
     """Translate an EditSpec into a multi-track .pulsecut timeline document."""
+    from editor.pipeline.templates import resolve_template
+
+    tpl = resolve_template(
+        spec.template,
+        channel_slug=spec.channel_slug,
+        layout_mode=spec.layout_mode,
+    )
+    accent = tpl.captions.accent_hex
     hook = spec.hook
-    hook_box = clamp_box(110, 320, 700, 160)
+    # Symmetric horizontal centering within the 1080px canvas while staying inside [48, 888]
+    hook_box = clamp_box(192, tpl.captions.hook_margin_v, 696, 150)
 
     caption_nodes: list[dict[str, Any]] = []
     for chunk in chunk_captions(spec.captions):
-        box = clamp_box(60, 980, 960, 200)
+        box = clamp_box(192, 1080, 696, 168)
         caption_nodes.append({
             "id": f"cap-{len(caption_nodes):02d}",
             "type": "caption_chunk",
@@ -55,7 +64,7 @@ def build_project(spec: EditSpec, output_mp4: str | Path) -> dict[str, Any]:
                     "text": word["word"],
                     "start": word["start"],
                     "end": word["end"],
-                    "active_color": ACCENT,
+                    "active_color": accent,
                     "idle_color": "#FFFFFF",
                 }
                 for word in chunk["words"]
@@ -86,6 +95,7 @@ def build_project(spec: EditSpec, output_mp4: str | Path) -> dict[str, Any]:
 
     return {
         "version": 1,
+        "template": tpl.id,
         "canvas": CANVAS,
         "safe_zone": SAFE_ZONE,
         "output": str(output_mp4),
@@ -94,11 +104,12 @@ def build_project(spec: EditSpec, output_mp4: str | Path) -> dict[str, Any]:
             {"id": "V1", "kind": "video", "source": spec.prepared_video_path or spec.source_video_path,
              "cuts": [c.model_dump() for c in spec.cuts]},
             {"id": "V2", "kind": "reframe", "mode": spec.layout_mode,
+             "camera_motion": tpl.motion.camera_motion,
              "face_center": "speaker-face-x-center-clamped", "right_rail_px": SAFE_ZONE["right"]},
             {"id": "V3", "kind": "typography", "nodes": [
                 {"id": "hook-card", "type": "hook", "headline": hook.headline,
                  "subtext": hook.subtext, "duration_sec": hook.duration_sec,
-                 "box": hook_box, "background": PILL_BG, "accent": ACCENT},
+                 "box": hook_box, "background": PILL_BG, "accent": accent},
                 *caption_nodes,
             ]},
             {"id": "A1", "kind": "audio", "path": spec.prepared_audio_path,

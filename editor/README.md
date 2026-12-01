@@ -77,8 +77,27 @@ python editor/cli.py prep --channel tech-notes --lead 001 \
 1080x1920, normalizes audio to -14 LUFS, writes `<basename>_audio.m4a`, optionally runs
 faster-whisper for word timestamps, and saves `editor/specs/<basename>.json`.
 
-Useful flags: `--layout full_vertical|blurred_backdrop|face_track|split_screen`, `--secondary`,
+Useful flags: `--template podcast_wide_blur|podcast_speaker_lock|podcast_split_dual|tech_explainer_clean|cinematic_locked_center`,
+`--layout full_vertical|blurred_backdrop|face_track|split_screen`, `--secondary`,
 `--watermark-top/bottom/left/right`, `--cuts '[{"start_sec":3,"end_sec":27}]'`, `--quality draft|delivery|high`.
+
+### Predefined Reels/Shorts Templates (`--template` / `list-templates`)
+
+Every template enforces smooth 30fps CFR output, minimum cut holds (>= 2.4s), capped zoom,
+symmetric safe-zone captions (centered at `x=540`, `MarginV >= 672`), and Top Hook Banner framing:
+
+* `podcast_wide_blur` — Full 16:9 multi-person studio shot centered cleanly over a darkened blurred 9:16 fill (zero cropping, zero camera jumping). Best for 2–4 person wide podcast clips.
+* `podcast_speaker_lock` — Smooth linear-interpolated single-speaker framing capped at 45 px/s with a 48px deadband. Automatically falls back to `podcast_wide_blur` when 2+ people share a wide shot.
+* `podcast_split_dual` — True Host-Left (top) / Guest-Right (bottom) 2-panel vertical split with a 4px divider (never duplicates the same wide frame twice).
+* `tech_explainer_clean` — ByteCutsFM default: uncropped blurred-backdrop framing with cyan (`#22D3EE`) dark-pill captions and zero camera drift.
+* `cinematic_locked_center` — Full-bleed locked-center 9:16 vertical crop with bold uppercase impact captions and gentle punch-in only on segments >= 3.2s.
+
+```bash
+python editor/cli.py list-templates
+python editor/cli.py run-all --channel castcutsfm --lead 004 \
+  --source ./clips/raw.mp4 --template podcast_wide_blur \
+  --hook-headline "WHY MOST MEN QUIT TOO EARLY"
+```
 
 ### `render` — render an existing spec + contact sheet
 

@@ -4,6 +4,13 @@ from pydantic import BaseModel, Field
 RenderEngine = Literal["hyperframes", "remotion", "pulsecut"]
 RenderQuality = Literal["draft", "delivery", "high"]
 LayoutMode = Literal["full_vertical", "blurred_backdrop", "face_track", "split_screen"]
+TemplateName = Literal[
+    "podcast_wide_blur",
+    "podcast_speaker_lock",
+    "podcast_split_dual",
+    "tech_explainer_clean",
+    "cinematic_locked_center",
+]
 
 
 class WatermarkCrop(BaseModel):
@@ -70,6 +77,7 @@ class EditSpec(BaseModel):
     quality: RenderQuality = "delivery"
     theme: str = "tech-ai"
     layout_mode: LayoutMode = "blurred_backdrop"
+    template: TemplateName | None = None
     source_video_path: str
     secondary_video_path: str | None = None
     prepared_video_path: str | None = None

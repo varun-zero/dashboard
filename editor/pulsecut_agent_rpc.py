@@ -56,13 +56,14 @@ def call_tool(name: str, args: dict) -> dict:
         return _text_result(shift_timeline(args["project"], float(args.get("delta", 0))))
     if name == "pulsecut_render_job":
         project = args["project"]
+        template_id = str(project.get("template") or "podcast_wide_blur")
         cfg = {
             "width": 1080, "height": 1920, "fps": 30,
             "encoder": "x264", "burn_captions": True,
             "caption_style": "clean", "subtitle_font": "Inter",
             "font_file": "", "framing": "static", "face_model": "",
-            "template": "default", "watermark": "",
-            "subtitle_size": 56, "safe_zone_top": 288, "safe_zone_bottom": 672,
+            "template": template_id, "watermark": "",
+            "subtitle_size": 68, "safe_zone_top": 288, "safe_zone_bottom": 672,
             "max_duration_secs": 60, "crf": 18,
         }
         job = {

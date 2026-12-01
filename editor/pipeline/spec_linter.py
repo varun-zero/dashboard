@@ -253,7 +253,34 @@ def lint_spec(
                 )
             )
 
-    # 4. Audio mix & SFX guardrails
+    # 4. Temporal smoothness & pacing checks (prevent micro-cut stutter and zoom whiplash)
+    for idx, cut in enumerate(spec.cuts):
+        seg_dur = float(cut.end_sec) - float(cut.start_sec)
+        if len(spec.cuts) > 1 and seg_dur < 1.5:
+            warnings.append(
+                LintIssue(
+                    code="CUT_TOO_SHORT_STUTTER",
+                    severity="warning",
+                    field=f"cuts[{idx}]",
+                    message=(
+                        f"Cut segment {idx} is only {seg_dur:.2f}s (< 1.5s min); "
+                        "merge short micro-cuts via a predefined template to avoid choppy playback."
+                    ),
+                )
+            )
+        if float(cut.zoom or 1.0) > 1.12:
+            warnings.append(
+                LintIssue(
+                    code="ZOOM_TOO_AGGRESSIVE",
+                    severity="warning",
+                    field=f"cuts[{idx}].zoom",
+                    message=(
+                        f"Zoom {cut.zoom:.2f}x exceeds smooth Shorts limit (1.12x) and causes visual jump pops."
+                    ),
+                )
+            )
+
+    # 5. Audio mix & SFX guardrails
     audio_check = validate_audio_mix(spec, sfx_root=sfx_root)
     for err in audio_check.errors:
         errors.append(

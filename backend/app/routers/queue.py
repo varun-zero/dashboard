@@ -148,9 +148,13 @@ def build_spec_qc_block(spec: dict | None) -> str:
     lines = [
         f"Engine / Layout / Theme: {spec.get('engine', '?')} | "
         f"{spec.get('layout_mode', '?')} | {spec.get('theme', '?')}",
+    ]
+    if spec.get("template"):
+        lines.append(f"Template: {spec.get('template')}")
+    lines.extend([
         f'Hook Card: "{hook.get("headline", "")}" ({float(hook.get("duration_sec", 0.0)):.1f}s)',
         f"Full Caption Transcript ({len(words)} words, {wps} words/sec): {transcript or '(none)'}",
-    ]
+    ])
 
     sources = spec.get("fact_sources") or []
     if sources:
@@ -1012,3 +1016,12 @@ def open_in_pulsecut(clip_id: int):
         raise HTTPException(status_code=400, detail=f"Could not launch PulseCut: {exc}") from exc
 
     return {"status": "opened", "project_path": str(project_path)}
+
+
+@router.get("/editor-templates")
+def get_editor_templates():
+    """Return all predefined Reels/Shorts templates and their deterministic smoothness rules."""
+    from editor.pipeline.templates import list_templates
+
+    return {"templates": list_templates()}
+

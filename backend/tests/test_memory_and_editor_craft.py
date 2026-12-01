@@ -954,8 +954,9 @@ class EditorCraftAndRemixerTests(unittest.TestCase):
         self.assertEqual(editor_cli._spec_from_args(byte_args).engine, "hyperframes")
 
         # 2. face_tracker centers crop horizontally on detected face X-center (with crop_left compensation)
-        #    and uses next-sample time boundaries so sample 0 applies at t=0.
+        #    and linearly interpolates smoothly between keyframes (zero staircase teleporting).
         #    1920x1080 -> 9:16 crop_width = 606; face at x=1200 with crop_left=100 => eff_face=1100 => x = 1100 - 303 = 797.0
+        #    At t=5.0, face at x=1400 => x = 997.0 (200px over 5s = 40 px/s <= 45 px/s cap)
         fake_samples = [
             (0.0, 1200.0, 1200.0),
             (5.0, 1400.0, 1400.0),
@@ -969,7 +970,7 @@ class EditorCraftAndRemixerTests(unittest.TestCase):
                 center_fraction=0.5,
                 crop_left=100,
             )
-        self.assertEqual(expr, "if(lt(t,5.000),797.0,997.0)")
+        self.assertEqual(expr, "if(lt(t,5.000),(797.0+(+200.0)*(t-0.000)/5.000),997.0)")
 
 
 if __name__ == "__main__":

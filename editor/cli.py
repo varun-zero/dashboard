@@ -31,6 +31,13 @@ from editor.pipeline.spec_schema import (  # noqa: E402
     WatermarkCrop,
     AudioConfig,
 )
+from editor.pipeline.templates import (  # noqa: E402
+    TEMPLATE_IDS,
+    apply_template_rules,
+    enforce_smooth_cuts,
+    list_templates,
+    resolve_template,
+)
 
 SPECS_DIR = ROOT / "editor" / "specs"
 WORK_DIR = ROOT / "editor" / "work"
@@ -64,6 +71,14 @@ def prepare_spec(
     if not source.is_file():
         raise FileNotFoundError(f"Source video not found: {source}")
 
+    src_info = media_tools.probe_media(source)
+    spec, tpl = apply_template_rules(
+        spec,
+        explicit_layout=bool(spec.template is None and spec.layout_mode != "blurred_backdrop"),
+        source_duration=float(src_info.get("duration_sec") or 0.0) or None,
+    )
+    print(f"[template] {tpl.id} ({tpl.name}) -> layout={spec.layout_mode}, motion={tpl.motion.camera_motion}, max_zoom={tpl.motion.max_zoom}")
+
     # Optional transcript-guided auto-clip selection and/or dead-air jump-cut planning.
     if (auto_clip or auto_jump_cuts) and not spec.cuts:
         from editor.pipeline.clip_finder import (
@@ -74,12 +89,16 @@ def prepare_spec(
         from editor.pipeline.transcribe import transcribe_words
 
         try:
-            src_info = media_tools.probe_media(source)
             src_audio = WORK_DIR / f"{basename}_source_audio.m4a"
             media_tools.extract_normalized_audio(source, src_audio, spec.audio.normalize_lufs)
             src_words = transcribe_words(src_audio)
             if auto_clip:
-                found = find_best_clips(src_words, top_k=1)
+                found = find_best_clips(
+                    src_words,
+                    top_k=1,
+                    pause_threshold_sec=tpl.motion.pause_threshold_sec,
+                    punch_in_zoom=tpl.motion.max_zoom,
+                )
                 candidates = found.get("candidates") or []
                 if candidates:
                     best = candidates[0]
@@ -94,7 +113,15 @@ def prepare_spec(
                         f"(score {best['score']}/100, {len(spec.cuts)} cut(s))"
                     )
             elif auto_jump_cuts and src_words:
-                cuts, trimmed = build_jump_cut_plan(src_words, 0.0, float(src_info["duration_sec"]))
+                cuts, trimmed = build_jump_cut_plan(
+                    src_words,
+                    0.0,
+                    float(src_info["duration_sec"]),
+                    pause_threshold_sec=tpl.motion.pause_threshold_sec,
+                    punch_in_zoom=tpl.motion.max_zoom,
+                    min_segment_sec=tpl.motion.min_segment_sec,
+                    min_zoom_segment_sec=tpl.motion.min_zoom_segment_sec,
+                )
                 spec.cuts = cuts_to_segments(cuts)
                 print(
                     f"[auto-jump-cuts] planned {len(spec.cuts)} segments "
@@ -102,6 +129,13 @@ def prepare_spec(
                 )
         except Exception as exc:
             print(f"WARNING: auto-clip/jump-cut planning skipped ({exc}); using full source.")
+
+    if spec.cuts:
+        spec.cuts = enforce_smooth_cuts(
+            spec.cuts,
+            tpl,
+            source_duration=float(src_info.get("duration_sec") or 0.0) or None,
+        )
 
     cuts_path = WORK_DIR / f"{basename}_cuts.mp4"
     media_tools.build_cut_concat(source, spec.cuts, cuts_path)
@@ -191,6 +225,12 @@ def _common_prep_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--secondary", help="Optional second video for split_screen")
     parser.add_argument("--engine", choices=["hyperframes", "remotion", "pulsecut"], default=None)
     parser.add_argument("--quality", choices=["draft", "delivery", "high"], default=None)
+    parser.add_argument(
+        "--template",
+        choices=list(TEMPLATE_IDS),
+        default=None,
+        help="Predefined Reels/Shorts template with locked framing, smooth pacing, and caption rules",
+    )
     parser.add_argument("--layout", choices=["full_vertical", "blurred_backdrop", "face_track", "split_screen"], default=None)
     parser.add_argument("--theme", default=None)
     parser.add_argument("--hook-headline", default=None)
@@ -222,10 +262,15 @@ def _spec_from_args(args: argparse.Namespace) -> EditSpec:
         kwargs["engine"] = "pulsecut"
     if getattr(args, "quality", None):
         kwargs["quality"] = args.quality
-    if getattr(args, "layout", None):
-        kwargs["layout_mode"] = args.layout
-    if getattr(args, "theme", None):
-        kwargs["theme"] = args.theme
+    explicit_template = getattr(args, "template", None)
+    explicit_layout = getattr(args, "layout", None)
+    explicit_theme = getattr(args, "theme", None)
+    if explicit_template:
+        kwargs["template"] = explicit_template
+    if explicit_layout:
+        kwargs["layout_mode"] = explicit_layout
+    if explicit_theme:
+        kwargs["theme"] = explicit_theme
     if getattr(args, "output_basename", None):
         kwargs["output_basename"] = args.output_basename
     hook = HookConfig()
@@ -249,7 +294,14 @@ def _spec_from_args(args: argparse.Namespace) -> EditSpec:
     if getattr(args, "cuts", None):
         kwargs["cuts"] = _parse_cuts(args.cuts, 0.0)
     kwargs["audio"] = AudioConfig()
-    return EditSpec(**kwargs)
+    spec = EditSpec(**kwargs)
+    normalized, _tpl = apply_template_rules(
+        spec,
+        template_id=explicit_template,
+        explicit_layout=bool(explicit_layout),
+        explicit_theme=bool(explicit_theme),
+    )
+    return normalized
 
 
 def cmd_prep(args: argparse.Namespace) -> int:
@@ -267,8 +319,31 @@ def cmd_render(args: argparse.Namespace) -> int:
     spec = EditSpec.model_validate_json(Path(args.spec).read_text(encoding="utf-8"))
     if args.engine:
         spec.engine = args.engine
+    if getattr(args, "template", None):
+        spec, _tpl = apply_template_rules(spec, template_id=args.template)
     out = render_spec(spec, strict=bool(getattr(args, "strict", False)))
     qc_video(out, spec.resolved_basename())
+    return 0
+
+
+def cmd_list_templates(args: argparse.Namespace) -> int:
+    templates = list_templates()
+    if getattr(args, "json", False):
+        print(json.dumps(templates, indent=2))
+        return 0
+    for tpl in templates:
+        motion = tpl["motion"]
+        caps = tpl["captions"]
+        print(f"- {tpl['id']} ({tpl['name']})")
+        print(f"    Best for : {tpl['recommended_for']}")
+        print(
+            f"    Rules    : layout={tpl['layout_mode']} | motion={motion['camera_motion']} | "
+            f"fps={motion['fps']} | min_cut={motion['min_segment_sec']}s | max_zoom={motion['max_zoom']}x"
+        )
+        print(
+            f"    Captions : {caps['font_name']} {caps['font_size']}px | accent={caps['accent_hex']} | "
+            f"margins=L{caps['margin_l']}/R{caps['margin_r']}/V{caps['margin_v']}"
+        )
     return 0
 
 
@@ -409,8 +484,16 @@ def build_parser() -> argparse.ArgumentParser:
     render = sub.add_parser("render", help="Render an EditSpec and generate its contact sheet")
     render.add_argument("--spec", required=True)
     render.add_argument("--engine", choices=["hyperframes", "remotion", "pulsecut"], default=None)
+    render.add_argument("--template", choices=list(TEMPLATE_IDS), default=None)
     render.add_argument("--strict", action="store_true", help="Fail render on editorial linter warnings")
     render.set_defaults(func=cmd_render)
+
+    list_tpl = sub.add_parser(
+        "list-templates",
+        help="List all predefined Reels/Shorts templates and their deterministic smoothness rules",
+    )
+    list_tpl.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    list_tpl.set_defaults(func=cmd_list_templates)
 
     remix = sub.add_parser(
         "remix-hook",

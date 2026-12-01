@@ -150,10 +150,12 @@ def build_jump_cut_plan(
     window_start: float,
     window_end: float,
     *,
-    pause_threshold_sec: float = 0.55,
-    punch_in_zoom: float = 1.06,
+    pause_threshold_sec: float = 0.65,
+    punch_in_zoom: float = 1.04,
+    min_segment_sec: float = 2.2,
+    min_zoom_segment_sec: float = 3.0,
 ) -> tuple[list[dict[str, float]], float]:
-    """Plan dead-air jump cuts with subtle alternating punch-in zoom (1.0 -> 1.06 -> 1.0)."""
+    """Plan smooth dead-air jump cuts with strict minimum segment holds to prevent stutter."""
     norm = _normalize_words(words)
     window_words = [
         w for w in norm if w["end"] > window_start - 0.05 and w["start"] < window_end + 0.05
@@ -166,8 +168,9 @@ def build_jump_cut_plan(
         }
         return [seg], round(seg["end"] - seg["start"], 3)
 
-    pad_lead = 0.06  # 60ms lead-in so words are never clipped mid-syllable
-    pad_tail = 0.08  # 80ms tail after the spoken phrase
+    pad_lead = 0.08  # 80ms lead-in so words are never clipped mid-syllable
+    pad_tail = 0.10  # 100ms breath tail after the spoken phrase
+    min_seg = max(1.2, float(min_segment_sec))
     raw_segments: list[list[float]] = []
     cur_start = max(0.0, window_start, window_words[0]["start"] - pad_lead)
     cur_end = min(window_end, window_words[0]["end"] + pad_tail)
@@ -176,29 +179,29 @@ def build_jump_cut_plan(
         gap = nxt["start"] - prev["end"]
         if gap >= pause_threshold_sec:
             cut_end = min(window_end, prev["end"] + pad_tail)
-            if cut_end - cur_start >= 0.45:
+            if cut_end - cur_start >= min_seg:
                 raw_segments.append([cur_start, cut_end])
                 cur_start = max(cut_end + 0.02, nxt["start"] - pad_lead)
         cur_end = min(window_end, nxt["end"] + pad_tail)
 
-    if cur_end - cur_start >= 0.35:
+    if cur_end - cur_start >= 0.45:
         raw_segments.append([cur_start, cur_end])
     if not raw_segments:
         raw_segments.append([max(0.0, window_start), window_end])
 
     merged: list[list[float]] = []
     for s, e in raw_segments:
-        if merged and (e - s) < 1.2 and (s - merged[-1][1]) < 1.1:
+        if merged and (e - s) < min_seg and (s - merged[-1][1]) <= 1.5:
             merged[-1][1] = e
         else:
             merged.append([s, e])
 
-    safe_zoom = max(1.0, min(1.12, float(punch_in_zoom)))
+    safe_zoom = max(1.0, min(1.08, float(punch_in_zoom)))
     cuts: list[dict[str, float]] = []
     total_dur = 0.0
     for idx, (s, e) in enumerate(merged):
         dur = max(0.2, e - s)
-        zoom = round(safe_zoom, 2) if (idx % 2 == 1 and dur >= 2.2) else 1.0
+        zoom = round(safe_zoom, 2) if (idx % 2 == 1 and dur >= min_zoom_segment_sec and safe_zoom > 1.001) else 1.0
         total_dur += dur
         cuts.append({"start": round(s, 3), "end": round(e, 3), "zoom": zoom})
     return cuts, round(total_dur, 3)

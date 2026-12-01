@@ -159,54 +159,155 @@ def _crop_filter(crop: WatermarkCrop) -> str:
     return f"crop=iw-{max(0, crop.left) + max(0, crop.right)}:ih-{max(0, crop.top) + max(0, crop.bottom)}:{max(0, crop.left)}:{max(0, crop.top)},"
 
 
+def _blurred_backdrop_chain(
+    source_label: str,
+    crop: str,
+    *,
+    blur_sigma: int = 28,
+    bg_darken: float = -0.14,
+    fg_y_top: int = 468,
+) -> tuple[str, str]:
+    """Full 16:9 sharp center frame over dark blurred 9:16 fill (zero cropping, zero jitter)."""
+    bg_eq = f",eq=brightness={bg_darken:.2f}" if abs(bg_darken) > 0.001 else ""
+    chain = (
+        f"[{source_label}]{crop}fps=30,setsar=1,split=2[bg][fg];"
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop=1080:1920,gblur=sigma={max(4, int(blur_sigma))}{bg_eq}[bgblur];"
+        "[fg]scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos[fgfit];"
+        f"[bgblur][fgfit]overlay=x=(W-w)/2:y='if(gt(h,760),(H-h)/2,{int(fg_y_top)})'[outv]"
+    )
+    return chain, "[outv]"
+
+
+def _split_screen_chain(
+    spec: EditSpec,
+    source_label: str,
+    crop: str,
+    *,
+    cluster_centers: tuple[float, ...] = (),
+    eff_w: int = 0,
+    eff_h: int = 0,
+) -> tuple[str, str]:
+    """True 2-panel vertical split (secondary camera OR distinct Left/Right speaker halves)."""
+    secondary = spec.secondary_video_path
+    if secondary and Path(secondary).is_file():
+        chain = (
+            f"[{source_label}]{crop}fps=30,"
+            "scale=1080:960:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=1080:960,setsar=1[top];"
+            "[1:v]fps=30,"
+            "scale=1080:960:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=1080:960,setsar=1[bottom];"
+            "[top][bottom]vstack=inputs=2,"
+            "drawbox=x=0:y=958:w=1080:h=4:color=#0F172A:t=fill[outv]"
+        )
+        return chain, "[outv]"
+
+    # Single-camera wide shot: crop distinct LEFT half (Host/Top) and RIGHT half (Guest/Bottom)
+    # so the top and bottom panels NEVER duplicate the identical wide frame.
+    if eff_w >= 4 and eff_h >= 4:
+        panel_w = max(2, ((eff_w // 2) // 2) * 2)
+        if len(cluster_centers) >= 2:
+            left_cx, right_cx = cluster_centers[0], cluster_centers[-1]
+            left_x = int(max(0, min(eff_w - panel_w, round(left_cx - panel_w / 2.0))))
+            right_x = int(max(0, min(eff_w - panel_w, round(right_cx - panel_w / 2.0))))
+            # Guarantee distinct horizontal regions even if faces are close
+            if abs(right_x - left_x) < max(80, panel_w // 4):
+                left_x = 0
+                right_x = max(0, eff_w - panel_w)
+        else:
+            left_x = 0
+            right_x = max(0, eff_w - panel_w)
+        top_crop = f"crop={panel_w}:{eff_h}:{left_x}:0"
+        bot_crop = f"crop={panel_w}:{eff_h}:{right_x}:0"
+    else:
+        top_crop = "crop=trunc(iw/2/2)*2:ih:0:0"
+        bot_crop = "crop=trunc(iw/2/2)*2:ih:iw-trunc(iw/2/2)*2:0"
+
+    chain = (
+        f"[{source_label}]{crop}fps=30,split=2[sa][sb];"
+        f"[sa]{top_crop},scale=1080:960:force_original_aspect_ratio=increase:flags=lanczos,"
+        "crop=1080:960,setsar=1[top];"
+        f"[sb]{bot_crop},scale=1080:960:force_original_aspect_ratio=increase:flags=lanczos,"
+        "crop=1080:960,setsar=1[bottom];"
+        "[top][bottom]vstack=inputs=2,"
+        "drawbox=x=0:y=958:w=1080:h=4:color=#0F172A:t=fill[outv]"
+    )
+    return chain, "[outv]"
+
+
 def _base_chains(
     spec: EditSpec,
     source_label: str = "0:v",
     input_video: Path | None = None,
 ) -> tuple[str, str]:
-    """Build the video filter fragments for the chosen 9:16 layout."""
+    """Build smooth, template-governed video filter fragments for the chosen 9:16 layout."""
+    from editor.pipeline.templates import resolve_template
+
+    tpl = resolve_template(
+        spec.template,
+        channel_slug=spec.channel_slug,
+        layout_mode=spec.layout_mode,
+    )
     crop = _crop_filter(spec.watermark_crop)
     mode = spec.layout_mode
+
     if mode == "full_vertical":
         chain = (
-            f"[{source_label}]{crop}"
-            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[outv]"
+            f"[{source_label}]{crop}fps=30,"
+            "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+            "crop=1080:1920,setsar=1[outv]"
         )
         return chain, "[outv]"
 
     if mode == "blurred_backdrop":
-        chain = (
-            f"[{source_label}]{crop}split=2[bg][fg];"
-            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,gblur=sigma=34[bgblur];"
-            "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fgfit];"
-            "[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2[outv]"
+        return _blurred_backdrop_chain(
+            source_label,
+            crop,
+            blur_sigma=tpl.blur_sigma,
+            bg_darken=tpl.bg_darken,
+            fg_y_top=tpl.fg_y_top,
         )
-        return chain, "[outv]"
 
     if mode == "split_screen":
-        secondary = spec.secondary_video_path
-        if secondary and Path(secondary).is_file():
-            chain = (
-                f"[{source_label}]{crop}scale=1080:958:force_original_aspect_ratio=increase,"
-                "crop=1080:958[top];"
-                "[1:v]scale=1080:958:force_original_aspect_ratio=increase,"
-                "crop=1080:958[bottom];"
-                "[top][bottom]vstack=inputs=2,drawbox=x=0:y=958:w=1080:h=4:color=black:t=fill[outv]"
-            )
-        else:
-            chain = (
-                f"[{source_label}]{crop}split=2[sa][sb];"
-                "[sa]scale=1080:958:force_original_aspect_ratio=increase,"
-                "crop=1080:958[top];"
-                "[sb]scale=1080:958:force_original_aspect_ratio=increase,"
-                "crop=1080:958[bottom];"
-                "[top][bottom]vstack=inputs=2,drawbox=x=0:y=958:w=1080:h=4:color=black:t=fill[outv]"
-            )
-        return chain, "[outv]"
+        eff_w = 0
+        eff_h = 0
+        clusters: tuple[float, ...] = ()
+        track_source = input_video or (
+            Path(spec.prepared_video_path or spec.source_video_path)
+            if (spec.prepared_video_path or spec.source_video_path)
+            else None
+        )
+        if track_source and track_source.is_file() and not (
+            spec.secondary_video_path and Path(spec.secondary_video_path).is_file()
+        ):
+            try:
+                info = probe_media(track_source)
+                eff_w = max(2, info["width"] - max(0, spec.watermark_crop.left) - max(0, spec.watermark_crop.right))
+                eff_h = max(2, info["height"] - max(0, spec.watermark_crop.top) - max(0, spec.watermark_crop.bottom))
+                from editor.pipeline.face_tracker import analyze_scene_framing
 
-    # face_track: dynamic 9:16 crop guided by the smoothed face path from face_tracker.
-    from editor.pipeline.face_tracker import crop_x_expression
+                analysis = analyze_scene_framing(track_source)
+                left_off = max(0, spec.watermark_crop.left)
+                clusters = tuple(max(0.0, c - left_off) for c in analysis.cluster_centers)
+            except Exception:
+                clusters = ()
+        return _split_screen_chain(
+            spec,
+            source_label,
+            crop,
+            cluster_centers=clusters,
+            eff_w=eff_w,
+            eff_h=eff_h,
+        )
+
+    # face_track: analyze scene first. If multiple speakers share a wide frame and the
+    # template defines a multi-person fallback, switch cleanly to blurred_backdrop so
+    # the camera NEVER teleports back and forth between guests.
+    from editor.pipeline.face_tracker import (
+        analyze_scene_framing,
+        build_crop_x_expression_from_samples,
+    )
 
     track_source = input_video or Path(spec.prepared_video_path or spec.source_video_path)
     info = probe_media(track_source)
@@ -214,22 +315,42 @@ def _base_chains(
     eff_h = max(2, info["height"] - max(0, spec.watermark_crop.top) - max(0, spec.watermark_crop.bottom))
     crop_w = min(eff_w, max(2, int(eff_h * 9 / 16 / 2) * 2))
     crop_h = eff_h
-    # Center the 9:16 crop horizontally on the detected face X-center
-    # (compensating for any watermark left-crop applied earlier in the chain).
+
+    expression = "(iw-ow)/2"
     try:
-        expression = crop_x_expression(
+        analysis = analyze_scene_framing(
             track_source,
+            deadband_px=tpl.motion.deadband_px,
+            max_pan_px_per_sec=tpl.motion.max_pan_px_per_sec,
+        )
+        if analysis.is_multi_person and tpl.multi_person_fallback:
+            fallback_tpl = resolve_template(tpl.multi_person_fallback)
+            return _blurred_backdrop_chain(
+                source_label,
+                crop,
+                blur_sigma=fallback_tpl.blur_sigma,
+                bg_darken=fallback_tpl.bg_darken,
+                fg_y_top=fallback_tpl.fg_y_top,
+            )
+        smoothed_samples = [(t, smooth) for t, _raw, smooth in analysis.samples]
+        expression = build_crop_x_expression_from_samples(
+            smoothed_samples,
             source_width=eff_w,
             source_height=eff_h,
-            duration=info["duration_sec"],
             center_fraction=0.5,
             crop_left=max(0, spec.watermark_crop.left),
+            already_smoothed=True,
+            deadband_px=tpl.motion.deadband_px,
+            max_pan_px_per_sec=tpl.motion.max_pan_px_per_sec,
+            smooth_lerp=True,
         )
     except Exception:
         expression = "(iw-ow)/2"
+
     chain = (
-        f"[{source_label}]{crop}crop={crop_w}:{crop_h}:x='{expression}':y=0,"
-        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[outv]"
+        f"[{source_label}]{crop}fps=30,crop={crop_w}:{crop_h}:x='{expression}':y=0,"
+        "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,"
+        "crop=1080:1920,setsar=1[outv]"
     )
     return chain, "[outv]"
 
@@ -257,7 +378,7 @@ def reframe_and_normalize(
     if has_audio:
         cmd += [
             "-map", "0:a:0",
-            "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11,aresample=48000",
+            "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo",
         ]
     cmd += [
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
