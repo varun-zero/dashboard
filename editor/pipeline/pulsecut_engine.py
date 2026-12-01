@@ -241,15 +241,21 @@ def render_with_pulsecut(
     if proc.returncode != 0 or not native_out.is_file():
         raise RuntimeError(f"PulseCut native export failed: {proc.stderr[-3000:]}")
 
-    # PulseCut's renderer emits AAC at the source/default rate; enforce 48 kHz.
+    # Re-encode the native export for smooth browser seek + mobile playback:
+    # fixed 30fps, 1s GOP, 2 B-frames, yuv420p, faststart, AAC 48kHz/192k.
     final_tmp = out_mp4.with_name(out_mp4.stem + "_pc_final.mp4")
     proc = subprocess.run(
-        [ffmpeg, "-y", "-v", "error", "-i", str(native_out), "-c:v", "copy",
-         "-c:a", "aac", "-ar", "48000", "-b:a", "192k", str(final_tmp)],
+        [
+            ffmpeg, "-y", "-v", "error", "-i", str(native_out),
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-pix_fmt", "yuv420p", "-r", "30", "-g", "30", "-bf", "2",
+            "-c:a", "aac", "-ar", "48000", "-b:a", "192k",
+            "-movflags", "+faststart", str(final_tmp),
+        ],
         capture_output=True, text=True, timeout=600,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"PulseCut 48kHz audio normalize failed: {proc.stderr[-2000:]}")
+        raise RuntimeError(f"PulseCut playback-normalize encode failed: {proc.stderr[-2000:]}")
     final_tmp.replace(out_mp4)
     native_out.unlink(missing_ok=True)
     return out_mp4

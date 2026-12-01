@@ -13,6 +13,7 @@ import importlib
 import json
 import os
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -120,8 +121,16 @@ class _RustWorker:
             return self._proc
         self._close_locked()
         try:
+            # Windows cannot exec a shebang script directly; route .py workers
+            # through the current interpreter so the cross-platform test mock
+            # and any script-based stdio worker behave identically.
+            argv = (
+                [sys.executable, str(bin_path), "--serve"]
+                if bin_path.suffix.lower() == ".py"
+                else [str(bin_path), "--serve"]
+            )
             self._proc = subprocess.Popen(
-                [str(bin_path), "--serve"],
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,

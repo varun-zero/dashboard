@@ -22,6 +22,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
 import { API_BASE, apiFetch, apiUpload } from "@/lib/api";
 import GeminiModal from "@/components/GeminiModal";
+import GeminiAuditSection from "@/components/GeminiAuditSection";
 import VideoPreview from "@/components/VideoPreview";
 import {
   Badge,
@@ -211,6 +212,19 @@ export default function QueuePage() {
         ),
       (result) => `Opened in PulseCut: ${result.project_path}`
     );
+
+  const applyTitleTags = (clip: Clip) => {
+    setTitle(clip.title);
+    setTags(clip.tags.join(", "));
+    void run(
+      () =>
+        apiFetch<Clip>(`/api/queue/clips/${clip.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: clip.title, tags: clip.tags }),
+        }),
+      "Applied Gemini title and tags to clip."
+    );
+  };
 
   return (
     <>
@@ -463,6 +477,11 @@ export default function QueuePage() {
                 </VStack>
 
                 <VStack gap={4}>
+                  <GeminiAuditSection
+                    clip={selected}
+                    onOpenReview={() => setGeminiClip(selected)}
+                    onApplyTitleTags={applyTitleTags}
+                  />
                   <Field label="Title">
                     <Input
                       value={title}

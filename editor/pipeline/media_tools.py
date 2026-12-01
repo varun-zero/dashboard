@@ -83,14 +83,19 @@ def build_cut_filtergraph(
         elif even_w > 0 and even_h > 0 and any(float(c.zoom or 1.0) > 1.001 for c in usable):
             zoom_chain = ",setsar=1"
 
+        duration = max(0.02, float(cut.end_sec) - float(cut.start_sec))
+        fade_out_start = max(0.0, duration - 0.015)
         parts.append(
             f"[0:v]trim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
-            f"setpts=PTS-STARTPTS{zoom_chain}[v{idx}]"
+            f"setpts=PTS-STARTPTS,fps=30{zoom_chain}[v{idx}]"
         )
         if has_audio:
+            # 15ms micro-fades on each segment prevent jump-cut waveform clicks.
             parts.append(
                 f"[0:a]atrim=start={cut.start_sec:.3f}:end={cut.end_sec:.3f},"
-                f"asetpts=PTS-STARTPTS[a{idx}]"
+                f"asetpts=PTS-STARTPTS,aresample=48000,"
+                f"afade=t=in:d=0.015,"
+                f"afade=t=out:st={fade_out_start:.3f}:d=0.015[a{idx}]"
             )
 
     concat_inputs = "".join(
@@ -126,16 +131,8 @@ def build_cut_concat(
     if not usable:
         usable = [CutSegment(start_sec=0.0, end_sec=max(duration, 1.0))]
 
-    has_zoom = any(float(c.zoom or 1.0) > 1.001 for c in usable)
-    if (
-        len(usable) == 1
-        and not has_zoom
-        and usable[0].start_sec == 0.0
-        and abs(usable[0].end_sec - duration) < 0.2
-    ):
-        shutil.copy2(video_path, out_path)
-        return out_path
-
+    # Always run the frame-accurate single-pass graph: never -c copy or a
+    # concat demuxer shortcut, which produce stuttery keyframe-boundary cuts.
     graph = build_cut_filtergraph(
         usable,
         width=int(info.get("width") or 0),
@@ -144,10 +141,12 @@ def build_cut_concat(
     )
     cmd = [_bin("ffmpeg"), "-y", "-i", str(video_path), "-filter_complex", graph, "-map", "[outv]"]
     if info["has_audio"]:
-        cmd += ["-map", "[outa]", "-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-map", "[outa]"]
     cmd += [
         "-c:v", "libx264", "-preset", "fast", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
+        "-pix_fmt", "yuv420p", "-r", "30", "-g", "30", "-bf", "2",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-movflags", "+faststart", str(out_path),
     ]
     _run(cmd)
     return out_path
@@ -258,12 +257,12 @@ def reframe_and_normalize(
     if has_audio:
         cmd += [
             "-map", "0:a:0",
-            "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11",
-            "-c:a", "aac", "-b:a", "192k",
+            "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11,aresample=48000",
         ]
     cmd += [
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20",
-        "-pix_fmt", "yuv420p", "-r", str(spec.fps),
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+        "-pix_fmt", "yuv420p", "-r", "30", "-g", "30", "-bf", "2",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
         "-t", str(max(spec.duration_sec, 0.1)),
         "-movflags", "+faststart", str(out_video),
     ]

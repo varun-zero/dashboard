@@ -4,7 +4,7 @@ pub mod face_crop;
 pub mod linter;
 pub mod scoring;
 
-#[cfg(feature = "pyo3")]
+#[cfg(any(feature = "extension-module", feature = "pyo3-embed"))]
 mod py_module;
 
 /// Unified operation dispatcher shared by both the PyO3 Python extension (`ytcc_core`)

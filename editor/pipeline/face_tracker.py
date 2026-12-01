@@ -53,9 +53,14 @@ def track_face_centers(video_path: str | Path, max_samples: int = MAX_SAMPLES) -
     first_detected = next((cx for _t, cx in raw_samples if cx is not None), width / 2.0)
     smoothed = first_detected
     samples: list[tuple[float, float, float]] = []
+    # 12px deadband: tiny detector jitter is ignored, larger movements glide
+    # via the EMA. Each call is one continuous cut segment, so the filter
+    # resets cleanly at every cut boundary.
+    deadband_px = 12.0
     for time_sec, raw_cx in raw_samples:
         target = raw_cx if raw_cx is not None else smoothed
-        smoothed = ALPHA * target + (1.0 - ALPHA) * smoothed
+        if abs(target - smoothed) > deadband_px:
+            smoothed = ALPHA * target + (1.0 - ALPHA) * smoothed
         samples.append((time_sec, target, smoothed))
     return samples
 

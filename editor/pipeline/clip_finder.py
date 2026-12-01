@@ -166,8 +166,8 @@ def build_jump_cut_plan(
         }
         return [seg], round(seg["end"] - seg["start"], 3)
 
-    pad_lead = 0.08
-    pad_tail = 0.10
+    pad_lead = 0.06  # 60ms lead-in so words are never clipped mid-syllable
+    pad_tail = 0.08  # 80ms tail after the spoken phrase
     raw_segments: list[list[float]] = []
     cur_start = max(0.0, window_start, window_words[0]["start"] - pad_lead)
     cur_end = min(window_end, window_words[0]["end"] + pad_tail)
